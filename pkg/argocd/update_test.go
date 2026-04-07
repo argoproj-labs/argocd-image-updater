@@ -8191,3 +8191,968 @@ func TestApplyHelmValueWrites_ArrayIndexMismatchDoesNotPatch(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "v1.0.0", tag)
 }
+
+func Test_CheckApplicationImages(t *testing.T) {
+	t.Run("Returns PendingWrite for git write-back when update needed", func(t *testing.T) {
+		mockClientFn := func(endpoint *registry.RegistryEndpoint, username, password string) (registry.RegistryClient, error) {
+			regMock := regmock.RegistryClient{}
+			regMock.On("NewRepository", mock.Anything, mock.Anything).Return(nil)
+			regMock.On("Tags", mock.Anything).Return([]string{"1.0.2", "1.0.3"}, nil)
+			return &regMock, nil
+		}
+
+		argoClient := argomock.ArgoCD{}
+		kubeClient := kube.ImageUpdaterKubernetesClient{
+			KubeClient: &registryKube.KubernetesClient{
+				Clientset: fake.NewFakeKubeClient(),
+			},
+		}
+
+		imageList := ImageList{
+			NewImage(image.NewFromIdentifier("foobar=gcr.io/jannfis/foobar:>=1.0.1")),
+		}
+
+		appImages := &ApplicationImages{
+			Application: v1alpha1.Application{
+				ObjectMeta: v1.ObjectMeta{
+					Name:      "guestbook",
+					Namespace: "guestbook",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						RepoURL: "https://github.com/example/repo.git",
+						Kustomize: &v1alpha1.ApplicationSourceKustomize{
+							Images: v1alpha1.KustomizeImages{
+								"jannfis/foobar:1.0.1",
+							},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationStatus{
+					SourceType: v1alpha1.ApplicationSourceTypeKustomize,
+					Summary: v1alpha1.ApplicationSummary{
+						Images: []string{"gcr.io/jannfis/foobar:1.0.1"},
+					},
+				},
+			},
+			WriteBackConfig: &WriteBackConfig{
+				Method:  WriteBackGit,
+				GitRepo: "https://github.com/example/repo.git",
+			},
+			Images: imageList,
+		}
+
+		res, pw := CheckApplicationImages(context.Background(), &UpdateConfiguration{
+			NewRegFN:   mockClientFn,
+			ArgoClient: &argoClient,
+			KubeClient: &kubeClient,
+			UpdateApp:  appImages,
+			DryRun:     false,
+		}, NewSyncIterationState())
+
+		assert.Equal(t, 0, res.NumErrors)
+		assert.Equal(t, 1, res.NumImagesUpdated)
+		assert.NotNil(t, pw, "PendingWrite should be returned for git write-back")
+		assert.Equal(t, 1, len(pw.ChangeList))
+		assert.Equal(t, "1.0.3", pw.ChangeList[0].NewTag.TagName)
+	})
+
+	t.Run("Returns nil PendingWrite when no update needed", func(t *testing.T) {
+		mockClientFn := func(endpoint *registry.RegistryEndpoint, username, password string) (registry.RegistryClient, error) {
+			regMock := regmock.RegistryClient{}
+			regMock.On("NewRepository", mock.Anything, mock.Anything).Return(nil)
+			regMock.On("Tags", mock.Anything).Return([]string{"1.0.1"}, nil)
+			return &regMock, nil
+		}
+
+		argoClient := argomock.ArgoCD{}
+		kubeClient := kube.ImageUpdaterKubernetesClient{
+			KubeClient: &registryKube.KubernetesClient{
+				Clientset: fake.NewFakeKubeClient(),
+			},
+		}
+
+		imageList := ImageList{
+			NewImage(image.NewFromIdentifier("foobar=gcr.io/jannfis/foobar:>=1.0.1")),
+		}
+
+		appImages := &ApplicationImages{
+			Application: v1alpha1.Application{
+				ObjectMeta: v1.ObjectMeta{
+					Name:      "guestbook",
+					Namespace: "guestbook",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						Kustomize: &v1alpha1.ApplicationSourceKustomize{
+							Images: v1alpha1.KustomizeImages{"jannfis/foobar:1.0.1"},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationStatus{
+					SourceType: v1alpha1.ApplicationSourceTypeKustomize,
+					Summary: v1alpha1.ApplicationSummary{
+						Images: []string{"gcr.io/jannfis/foobar:1.0.1"},
+					},
+				},
+			},
+			WriteBackConfig: &WriteBackConfig{
+				Method:  WriteBackGit,
+				GitRepo: "https://github.com/example/repo.git",
+			},
+			Images: imageList,
+		}
+
+		res, pw := CheckApplicationImages(context.Background(), &UpdateConfiguration{
+			NewRegFN:   mockClientFn,
+			ArgoClient: &argoClient,
+			KubeClient: &kubeClient,
+			UpdateApp:  appImages,
+			DryRun:     false,
+		}, NewSyncIterationState())
+
+		assert.Equal(t, 0, res.NumErrors)
+		assert.Equal(t, 0, res.NumImagesUpdated)
+		assert.Nil(t, pw, "PendingWrite should be nil when no update needed")
+	})
+
+	t.Run("Commits immediately for argocd write-back method", func(t *testing.T) {
+		mockClientFn := func(endpoint *registry.RegistryEndpoint, username, password string) (registry.RegistryClient, error) {
+			regMock := regmock.RegistryClient{}
+			regMock.On("NewRepository", mock.Anything, mock.Anything).Return(nil)
+			regMock.On("Tags", mock.Anything).Return([]string{"1.0.2"}, nil)
+			return &regMock, nil
+		}
+
+		argoClient := argomock.ArgoCD{}
+		// The baseline passed to UpdateSpec must be the spec as read, before the
+		// new image was set on it. Without it the whole live spec is replaced and
+		// concurrent changes made by other clients are reverted.
+		argoClient.On("UpdateSpec", mock.Anything, mock.Anything, mock.MatchedBy(func(original *v1alpha1.ApplicationSpec) bool {
+			return original != nil &&
+				reflect.DeepEqual(original.Source.Kustomize.Images, v1alpha1.KustomizeImages{"jannfis/foobar:1.0.1"})
+		})).Return(nil, nil)
+
+		kubeClient := kube.ImageUpdaterKubernetesClient{
+			KubeClient: &registryKube.KubernetesClient{
+				Clientset: fake.NewFakeKubeClient(),
+			},
+		}
+
+		imageList := ImageList{
+			NewImage(image.NewFromIdentifier("foobar=gcr.io/jannfis/foobar:>=1.0.1")),
+		}
+
+		appImages := &ApplicationImages{
+			Application: v1alpha1.Application{
+				ObjectMeta: v1.ObjectMeta{
+					Name:      "guestbook",
+					Namespace: "guestbook",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						Kustomize: &v1alpha1.ApplicationSourceKustomize{
+							Images: v1alpha1.KustomizeImages{"jannfis/foobar:1.0.1"},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationStatus{
+					SourceType: v1alpha1.ApplicationSourceTypeKustomize,
+					Summary: v1alpha1.ApplicationSummary{
+						Images: []string{"gcr.io/jannfis/foobar:1.0.1"},
+					},
+				},
+			},
+			WriteBackConfig: &WriteBackConfig{
+				Method: WriteBackApplication,
+			},
+			Images: imageList,
+		}
+
+		res, pw := CheckApplicationImages(context.Background(), &UpdateConfiguration{
+			NewRegFN:   mockClientFn,
+			ArgoClient: &argoClient,
+			KubeClient: &kubeClient,
+			UpdateApp:  appImages,
+			DryRun:     false,
+		}, NewSyncIterationState())
+
+		assert.Equal(t, 0, res.NumErrors)
+		assert.Equal(t, 1, res.NumImagesUpdated)
+		assert.Nil(t, pw, "PendingWrite should be nil for argocd write-back (committed immediately)")
+		argoClient.AssertExpectations(t)
+	})
+
+	t.Run("Returns nil PendingWrite in dry-run mode", func(t *testing.T) {
+		mockClientFn := func(endpoint *registry.RegistryEndpoint, username, password string) (registry.RegistryClient, error) {
+			regMock := regmock.RegistryClient{}
+			regMock.On("NewRepository", mock.Anything, mock.Anything).Return(nil)
+			regMock.On("Tags", mock.Anything).Return([]string{"1.0.2"}, nil)
+			return &regMock, nil
+		}
+
+		argoClient := argomock.ArgoCD{}
+		kubeClient := kube.ImageUpdaterKubernetesClient{
+			KubeClient: &registryKube.KubernetesClient{
+				Clientset: fake.NewFakeKubeClient(),
+			},
+		}
+
+		imageList := ImageList{
+			NewImage(image.NewFromIdentifier("foobar=gcr.io/jannfis/foobar:>=1.0.1")),
+		}
+
+		appImages := &ApplicationImages{
+			Application: v1alpha1.Application{
+				ObjectMeta: v1.ObjectMeta{
+					Name:      "guestbook",
+					Namespace: "guestbook",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						Kustomize: &v1alpha1.ApplicationSourceKustomize{
+							Images: v1alpha1.KustomizeImages{"jannfis/foobar:1.0.1"},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationStatus{
+					SourceType: v1alpha1.ApplicationSourceTypeKustomize,
+					Summary: v1alpha1.ApplicationSummary{
+						Images: []string{"gcr.io/jannfis/foobar:1.0.1"},
+					},
+				},
+			},
+			WriteBackConfig: &WriteBackConfig{
+				Method:  WriteBackGit,
+				GitRepo: "https://github.com/example/repo.git",
+			},
+			Images: imageList,
+		}
+
+		res, pw := CheckApplicationImages(context.Background(), &UpdateConfiguration{
+			NewRegFN:   mockClientFn,
+			ArgoClient: &argoClient,
+			KubeClient: &kubeClient,
+			UpdateApp:  appImages,
+			DryRun:     true,
+		}, NewSyncIterationState())
+
+		assert.Equal(t, 0, res.NumErrors)
+		assert.Equal(t, 1, res.NumImagesUpdated)
+		assert.Nil(t, pw, "PendingWrite should be nil in dry-run mode")
+	})
+
+	t.Run("Commits immediately for git write-branch mode (not batchable)", func(t *testing.T) {
+		mockClientFn := func(endpoint *registry.RegistryEndpoint, username, password string) (registry.RegistryClient, error) {
+			regClient := regmock.RegistryClient{}
+			regClient.On("NewRepository", mock.Anything, mock.Anything).Return(nil)
+			regClient.On("Tags", mock.Anything).Return([]string{"1.0.1", "1.0.2"}, nil)
+			regClient.On("ManifestForTag", mock.Anything, mock.Anything).Return(&schema2.DeserializedManifest{}, nil)
+			return &regClient, nil
+		}
+
+		argoClient := argomock.ArgoCD{}
+		argoClient.On("UpdateSpec", mock.Anything, mock.Anything).Return(nil, nil)
+
+		kubeClient := kube.ImageUpdaterKubernetesClient{
+			KubeClient: &registryKube.KubernetesClient{
+				Clientset: fake.NewFakeKubeClient(),
+			},
+		}
+
+		imageList := ImageList{
+			NewImage(image.NewFromIdentifier("foobar=gcr.io/jannfis/foobar:>=1.0.1")),
+		}
+
+		appImages := &ApplicationImages{
+			Application: v1alpha1.Application{
+				ObjectMeta: v1.ObjectMeta{
+					Name:      "guestbook",
+					Namespace: "guestbook",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						RepoURL:        "https://github.com/example/repo.git",
+						TargetRevision: "main",
+						Kustomize: &v1alpha1.ApplicationSourceKustomize{
+							Images: v1alpha1.KustomizeImages{"jannfis/foobar:1.0.1"},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationStatus{
+					SourceType: v1alpha1.ApplicationSourceTypeKustomize,
+					Summary: v1alpha1.ApplicationSummary{
+						Images: []string{"gcr.io/jannfis/foobar:1.0.1"},
+					},
+				},
+			},
+			WriteBackConfig: &WriteBackConfig{
+				Method:         WriteBackGit,
+				GitRepo:        "https://github.com/example/repo.git",
+				GitWriteBranch: "image-updates-{{.SHA256}}",
+				GetCreds: func(app *v1alpha1.Application) (git.Creds, error) {
+					return git.NopCreds{}, nil
+				},
+			},
+			Images: imageList,
+		}
+
+		res, pw := CheckApplicationImages(context.Background(), &UpdateConfiguration{
+			NewRegFN:   mockClientFn,
+			ArgoClient: &argoClient,
+			KubeClient: &kubeClient,
+			UpdateApp:  appImages,
+			DryRun:     false,
+		}, NewSyncIterationState())
+
+		assert.Nil(t, pw, "PendingWrite should be nil for write-branch mode (commits immediately)")
+		// The immediate commit fails (no real git repo), which resets NumImagesUpdated to 0
+		// and increments NumErrors. The key assertion is pw == nil (correct routing).
+		assert.Equal(t, 0, res.NumImagesUpdated)
+		assert.Equal(t, 1, res.NumErrors)
+	})
+
+	t.Run("Image whose manifest target does not match the application type is reported", func(t *testing.T) {
+		// Parity with the same UpdateApplication test (upstream #1814): a plugin
+		// target on a Helm app makes getAppImage fail, which must count as an error.
+		mockClientFn := func(endpoint *registry.RegistryEndpoint, username, password string) (registry.RegistryClient, error) {
+			regMock := regmock.RegistryClient{}
+			regMock.On("NewRepository", mock.Anything, mock.Anything).Return(nil)
+			regMock.On("Tags", mock.Anything).Return([]string{"1.0.2", "1.0.3"}, nil)
+			return &regMock, nil
+		}
+
+		argoClient := argomock.ArgoCD{}
+		argoClient.On("UpdateSpec", mock.Anything, mock.Anything).Return(nil, nil)
+
+		kubeClient := kube.ImageUpdaterKubernetesClient{
+			KubeClient: &registryKube.KubernetesClient{
+				Clientset: fake.NewFakeKubeClient(),
+			},
+		}
+
+		img := NewImage(image.NewFromIdentifier("foobar=gcr.io/jannfis/foobar:>=1.0.1"))
+		img.PluginEnvName = "IMAGE_NAME"
+		img.PluginEnvTag = "IMAGE_TAG"
+
+		appImages := &ApplicationImages{
+			Application: v1alpha1.Application{
+				ObjectMeta: v1.ObjectMeta{Name: "guestbook", Namespace: "guestbook"},
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						Helm: &v1alpha1.ApplicationSourceHelm{},
+					},
+				},
+				Status: v1alpha1.ApplicationStatus{
+					SourceType: v1alpha1.ApplicationSourceTypeHelm,
+					Summary: v1alpha1.ApplicationSummary{
+						Images: []string{"gcr.io/jannfis/foobar:1.0.1"},
+					},
+				},
+			},
+			WriteBackConfig: &WriteBackConfig{
+				Method:  WriteBackGit,
+				GitRepo: "https://github.com/example/repo.git",
+				GetCreds: func(app *v1alpha1.Application) (git.Creds, error) {
+					return git.NopCreds{}, nil
+				},
+			},
+			Images: ImageList{img},
+		}
+		res, pw := CheckApplicationImages(context.Background(), &UpdateConfiguration{
+			NewRegFN:   mockClientFn,
+			ArgoClient: &argoClient,
+			KubeClient: &kubeClient,
+			UpdateApp:  appImages,
+			DryRun:     false,
+		}, NewSyncIterationState())
+		assert.Nil(t, pw)
+		assert.Equal(t, 1, res.NumImagesConsidered)
+		assert.Equal(t, 0, res.NumImagesUpdated)
+		assert.Equal(t, 1, res.NumErrors)
+	})
+
+	t.Run("Commits immediately for GitHub API commit method (not batchable)", func(t *testing.T) {
+		// The batch path only pushes with the git CLI, so an app configured for
+		// API commits must take the per-app path, and must carry the method on wbc.
+		mockClientFn := func(endpoint *registry.RegistryEndpoint, username, password string) (registry.RegistryClient, error) {
+			regClient := regmock.RegistryClient{}
+			regClient.On("NewRepository", mock.Anything, mock.Anything).Return(nil)
+			regClient.On("Tags", mock.Anything).Return([]string{"1.0.1", "1.0.2"}, nil)
+			regClient.On("ManifestForTag", mock.Anything, mock.Anything).Return(&schema2.DeserializedManifest{}, nil)
+			return &regClient, nil
+		}
+
+		argoClient := argomock.ArgoCD{}
+		argoClient.On("UpdateSpec", mock.Anything, mock.Anything).Return(nil, nil)
+
+		kubeClient := kube.ImageUpdaterKubernetesClient{
+			KubeClient: &registryKube.KubernetesClient{
+				Clientset: fake.NewFakeKubeClient(),
+			},
+		}
+
+		appImages := &ApplicationImages{
+			Application: v1alpha1.Application{
+				ObjectMeta: v1.ObjectMeta{Name: "guestbook", Namespace: "guestbook"},
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						RepoURL:        "https://github.com/example/repo.git",
+						TargetRevision: "main",
+						Kustomize: &v1alpha1.ApplicationSourceKustomize{
+							Images: v1alpha1.KustomizeImages{"jannfis/foobar:1.0.1"},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationStatus{
+					SourceType: v1alpha1.ApplicationSourceTypeKustomize,
+					Summary: v1alpha1.ApplicationSummary{
+						Images: []string{"gcr.io/jannfis/foobar:1.0.1"},
+					},
+				},
+			},
+			WriteBackConfig: &WriteBackConfig{
+				Method:  WriteBackGit,
+				GitRepo: "https://github.com/example/repo.git",
+				GetCreds: func(app *v1alpha1.Application) (git.Creds, error) {
+					return git.NopCreds{}, nil
+				},
+			},
+			Images: ImageList{NewImage(image.NewFromIdentifier("foobar=gcr.io/jannfis/foobar:>=1.0.1"))},
+		}
+
+		res, pw := CheckApplicationImages(context.Background(), &UpdateConfiguration{
+			NewRegFN:        mockClientFn,
+			ArgoClient:      &argoClient,
+			KubeClient:      &kubeClient,
+			UpdateApp:       appImages,
+			GitCommitMethod: GitCommitMethodAPI,
+			DryRun:          false,
+		}, NewSyncIterationState())
+
+		assert.Nil(t, pw, "PendingWrite should be nil for API commit method (commits immediately)")
+		assert.Equal(t, GitCommitMethodAPI, appImages.WriteBackConfig.GitCommitMethod)
+		// The immediate commit fails (no real git repo), same as the write-branch test.
+		assert.Equal(t, 0, res.NumImagesUpdated)
+		assert.Equal(t, 1, res.NumErrors)
+	})
+
+	// Regression tests for parity with UpdateApplication: CheckApplicationImages
+	// is a fork of the same per-image loop and must apply the same safety checks
+	// before returning a PendingWrite, or the batch-commit path can write updates
+	// that the non-batched path would have rejected (see cosign-key verification
+	// and cross-namespace pullsecret tests on UpdateApplication above).
+
+	t.Run("Test cross-namespace pullsecret reference is rejected", func(t *testing.T) {
+		mockClientFn := func(endpoint *registry.RegistryEndpoint, username, password string) (registry.RegistryClient, error) {
+			regMock := regmock.RegistryClient{}
+			regMock.On("NewRepository", mock.Anything, mock.Anything).Return(nil)
+			regMock.On("Tags", mock.Anything).Return([]string{"1.0.1"}, nil)
+			return &regMock, nil
+		}
+
+		argoClient := argomock.ArgoCD{}
+		kubeClient := kube.ImageUpdaterKubernetesClient{
+			KubeClient: &registryKube.KubernetesClient{
+				Clientset: fake.NewFakeClientsetWithResources(),
+			},
+		}
+
+		img := NewImage(image.NewFromIdentifier("dummy=jannfis/foobar:1.0.1"))
+		img.PullSecret = "pullsecret:other-ns/docker-pull-secret"
+
+		appImages := &ApplicationImages{
+			Application: v1alpha1.Application{
+				ObjectMeta: v1.ObjectMeta{
+					Name:      "guestbook",
+					Namespace: "guestbook",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						Kustomize: &v1alpha1.ApplicationSourceKustomize{
+							Images: v1alpha1.KustomizeImages{"jannfis/foobar:1.0.0"},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationStatus{
+					SourceType: v1alpha1.ApplicationSourceTypeKustomize,
+					Summary: v1alpha1.ApplicationSummary{
+						Images: []string{"jannfis/foobar:1.0.0"},
+					},
+				},
+			},
+			Images: ImageList{img},
+			WriteBackConfig: &WriteBackConfig{
+				Method: WriteBackGit,
+			},
+		}
+
+		res, pw := CheckApplicationImages(context.Background(), &UpdateConfiguration{
+			NewRegFN:   mockClientFn,
+			ArgoClient: &argoClient,
+			KubeClient: &kubeClient,
+			UpdateApp:  appImages,
+			DryRun:     false,
+		}, NewSyncIterationState())
+
+		assert.Equal(t, 1, res.NumErrors)
+		assert.Equal(t, 0, res.NumImagesUpdated)
+		assert.Nil(t, pw, "PendingWrite must not be returned when the pull secret namespace check rejects the image")
+	})
+
+	t.Run("cosign-key verification fetch failure counts as error", func(t *testing.T) {
+		// Before the fix, CheckApplicationImages never called VerifyWithPublicKey,
+		// so this mock's ManifestForTag failure would never even be exercised and
+		// the (unverified) update would silently succeed.
+		mockClientFn := func(endpoint *registry.RegistryEndpoint, username, password string) (registry.RegistryClient, error) {
+			regMock := regmock.RegistryClient{}
+			regMock.On("NewRepository", mock.Anything, mock.Anything).Return(nil)
+			regMock.On("Tags", mock.Anything).Return([]string{"1.0.1", "1.0.2"}, nil)
+			regMock.On("ManifestForTag", mock.Anything, mock.Anything).Return(nil, fmt.Errorf("registry unavailable"))
+			return &regMock, nil
+		}
+
+		argoClient := argomock.ArgoCD{}
+		kubeClient := kube.ImageUpdaterKubernetesClient{
+			KubeClient: &registryKube.KubernetesClient{
+				Clientset: fake.NewFakeKubeClient(),
+			},
+		}
+
+		iuImg := NewImage(image.NewFromIdentifier("foobar=gcr.io/jannfis/foobar:>=1.0.1"))
+		iuImg.EnableVerification = true
+		iuImg.Verify = &image.Verify{CosignKey: "not-a-real-key-but-configured"}
+
+		appImages := &ApplicationImages{
+			Application: v1alpha1.Application{
+				ObjectMeta: v1.ObjectMeta{
+					Name:      "guestbook",
+					Namespace: "guestbook",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						Kustomize: &v1alpha1.ApplicationSourceKustomize{
+							Images: v1alpha1.KustomizeImages{"jannfis/foobar:1.0.1"},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationStatus{
+					SourceType: v1alpha1.ApplicationSourceTypeKustomize,
+					Summary: v1alpha1.ApplicationSummary{
+						Images: []string{"gcr.io/jannfis/foobar:1.0.1"},
+					},
+				},
+			},
+			Images: ImageList{iuImg},
+			WriteBackConfig: &WriteBackConfig{
+				Method:  WriteBackGit,
+				GitRepo: "https://github.com/example/repo.git",
+			},
+		}
+
+		res, pw := CheckApplicationImages(context.Background(), &UpdateConfiguration{
+			NewRegFN:   mockClientFn,
+			ArgoClient: &argoClient,
+			KubeClient: &kubeClient,
+			UpdateApp:  appImages,
+			DryRun:     false,
+		}, NewSyncIterationState())
+
+		assert.Equal(t, 1, res.NumErrors)
+		assert.Equal(t, 0, res.NumImagesUpdated)
+		assert.Nil(t, pw, "PendingWrite must not be returned when signature verification fails")
+	})
+
+	t.Run("cosign-key verification succeeds and returns PendingWrite", func(t *testing.T) {
+		// Generate a real ECDSA key pair for this test.
+		priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		pubDER, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+		require.NoError(t, err)
+		pemPub := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER}))
+
+		// Build a DSSE bundle JSON signed with priv, matching what cosign 2.x produces.
+		payloadType := "application/vnd.dev.cosign.simplesigning.v1+json"
+		imgManifestDigest := godigest.FromBytes(nil).String()
+		payload := fmt.Appendf(nil,
+			`{"critical":{"image":{"docker-manifest-digest":"%s"}}}`,
+			imgManifestDigest,
+		)
+		pae := append(
+			fmt.Appendf(nil, "DSSEv1 %d %s %d ", len(payloadType), payloadType, len(payload)),
+			payload...,
+		)
+		paeHash := sha256.Sum256(pae)
+		rawSig, err := ecdsa.SignASN1(rand.Reader, priv, paeHash[:])
+		require.NoError(t, err)
+
+		blobJSON := fmt.Sprintf(
+			`{"dsseEnvelope":{"payload":"%s","payloadType":"%s","signatures":[{"sig":"%s"}]}}`,
+			base64.StdEncoding.EncodeToString(payload),
+			payloadType,
+			base64.StdEncoding.EncodeToString(rawSig),
+		)
+		blobBytes := []byte(blobJSON)
+		blobDgst := godigest.FromBytes(blobBytes)
+
+		sigManifest := &ocischema.DeserializedManifest{
+			Manifest: ocischema.Manifest{
+				Layers: []distribution.Descriptor{
+					{
+						MediaType: "application/vnd.dev.sigstore.bundle.v0.3+json",
+						Digest:    blobDgst,
+						Size:      int64(len(blobBytes)),
+					},
+				},
+			},
+		}
+		sigArtifactDgst := godigest.FromBytes([]byte("sig-manifest"))
+
+		mockClientFn := func(endpoint *registry.RegistryEndpoint, username, password string) (registry.RegistryClient, error) {
+			regMock := regmock.RegistryClient{}
+			regMock.On("NewRepository", mock.Anything, mock.Anything).Return(nil)
+			regMock.On("Tags", mock.Anything).Return([]string{"1.0.1", "1.0.2"}, nil)
+			regMock.On("ManifestForTag", mock.Anything, mock.Anything).Return(&schema2.DeserializedManifest{}, nil)
+			regMock.On("Referrers", mock.Anything, mock.Anything).Return([]distribution.Descriptor{
+				{
+					MediaType:    "application/vnd.oci.image.manifest.v1+json",
+					ArtifactType: "application/vnd.dev.sigstore.bundle.v0.3+json",
+					Digest:       sigArtifactDgst,
+				},
+			}, nil)
+			regMock.On("ManifestForDigest", mock.Anything, mock.Anything).Return(sigManifest, nil)
+			regMock.On("BlobContent", mock.Anything, mock.Anything).Return(blobBytes, nil)
+			return &regMock, nil
+		}
+
+		argoClient := argomock.ArgoCD{}
+		kubeClient := kube.ImageUpdaterKubernetesClient{
+			KubeClient: &registryKube.KubernetesClient{
+				Clientset: fake.NewFakeKubeClient(),
+			},
+		}
+
+		iuImg := NewImage(image.NewFromIdentifier("foobar=gcr.io/jannfis/foobar:>=1.0.1"))
+		iuImg.EnableVerification = true
+		iuImg.Verify = &image.Verify{CosignKey: pemPub}
+
+		appImages := &ApplicationImages{
+			Application: v1alpha1.Application{
+				ObjectMeta: v1.ObjectMeta{
+					Name:      "guestbook",
+					Namespace: "guestbook",
+				},
+				Spec: v1alpha1.ApplicationSpec{
+					Source: &v1alpha1.ApplicationSource{
+						RepoURL: "https://github.com/example/repo.git",
+						Kustomize: &v1alpha1.ApplicationSourceKustomize{
+							Images: v1alpha1.KustomizeImages{"jannfis/foobar:1.0.1"},
+						},
+					},
+				},
+				Status: v1alpha1.ApplicationStatus{
+					SourceType: v1alpha1.ApplicationSourceTypeKustomize,
+					Summary: v1alpha1.ApplicationSummary{
+						Images: []string{"gcr.io/jannfis/foobar:1.0.1"},
+					},
+				},
+			},
+			Images: ImageList{iuImg},
+			WriteBackConfig: &WriteBackConfig{
+				Method:  WriteBackGit,
+				GitRepo: "https://github.com/example/repo.git",
+			},
+		}
+
+		res, pw := CheckApplicationImages(context.Background(), &UpdateConfiguration{
+			NewRegFN:   mockClientFn,
+			ArgoClient: &argoClient,
+			KubeClient: &kubeClient,
+			UpdateApp:  appImages,
+			DryRun:     false,
+		}, NewSyncIterationState())
+
+		assert.Equal(t, 0, res.NumErrors)
+		assert.Equal(t, 1, res.NumImagesUpdated)
+		assert.NotNil(t, pw, "PendingWrite should be returned once signature verification succeeds")
+	})
+}
+
+func Test_BatchCommitChangesGit(t *testing.T) {
+	t.Run("Empty pending writes returns empty errors", func(t *testing.T) {
+		state := NewSyncIterationState()
+		errs := BatchCommitChangesGit(context.Background(), []*PendingWrite{}, state)
+		assert.Empty(t, errs)
+	})
+
+	t.Run("Creds error fails all apps in batch", func(t *testing.T) {
+		state := NewSyncIterationState()
+		wbc := &WriteBackConfig{
+			GitRepo:   "https://github.com/example/repo.git",
+			GitBranch: "main",
+			Method:    WriteBackGit,
+			GetCreds: func(app *v1alpha1.Application) (git.Creds, error) {
+				return nil, fmt.Errorf("creds unavailable")
+			},
+		}
+		app1 := v1alpha1.Application{
+			ObjectMeta: v1.ObjectMeta{Name: "app1"},
+			Spec: v1alpha1.ApplicationSpec{
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL:        "https://github.com/example/repo.git",
+					TargetRevision: "main",
+				},
+			},
+		}
+		app2 := app1.DeepCopy()
+		app2.Name = "app2"
+
+		pendingWrites := []*PendingWrite{
+			{
+				AppName:        "app1",
+				ResolvedBranch: "main",
+				App: &ApplicationImages{
+					Application:     app1,
+					WriteBackConfig: wbc,
+				},
+			},
+			{
+				AppName:        "app2",
+				ResolvedBranch: "main",
+				App: &ApplicationImages{
+					Application:     *app2,
+					WriteBackConfig: wbc,
+				},
+			},
+		}
+
+		errs := BatchCommitChangesGit(context.Background(), pendingWrites, state)
+		assert.Len(t, errs, 2)
+		assert.Contains(t, errs["app1"].Error(), "creds unavailable")
+		assert.Contains(t, errs["app2"].Error(), "creds unavailable")
+	})
+
+	t.Run("Acquires repo lock and releases on error", func(t *testing.T) {
+		state := NewSyncIterationState()
+		wbc := &WriteBackConfig{
+			GitRepo:   "/nonexistent/repo.git",
+			GitBranch: "main",
+			Method:    WriteBackGit,
+			GetCreds: func(app *v1alpha1.Application) (git.Creds, error) {
+				return git.NopCreds{}, nil
+			},
+		}
+		app1 := v1alpha1.Application{
+			ObjectMeta: v1.ObjectMeta{Name: "app1"},
+			Spec: v1alpha1.ApplicationSpec{
+				Source: &v1alpha1.ApplicationSource{
+					RepoURL:        "/nonexistent/repo.git",
+					TargetRevision: "main",
+				},
+			},
+		}
+
+		pendingWrites := []*PendingWrite{
+			{
+				AppName:        "app1",
+				ResolvedBranch: "main",
+				App: &ApplicationImages{
+					Application:     app1,
+					WriteBackConfig: wbc,
+				},
+			},
+		}
+
+		errs := BatchCommitChangesGit(context.Background(), pendingWrites, state)
+		// Should fail (no valid git repo) but not panic or deadlock
+		assert.NotEmpty(t, errs)
+		assert.Contains(t, errs, "app1")
+
+		// Verify the lock is not held (we can acquire it)
+		lock := state.GetRepositoryLock("/nonexistent/repo.git")
+		assert.NotNil(t, lock)
+		locked := lock.TryLock()
+		assert.True(t, locked, "Lock should be released after BatchCommitChangesGit returns")
+		if locked {
+			lock.Unlock()
+		}
+	})
+}
+
+func Test_PendingWrite_BatchKey(t *testing.T) {
+	t.Run("Groups by repo and branch", func(t *testing.T) {
+		pw1 := &PendingWrite{
+			ResolvedBranch: "main",
+			App: &ApplicationImages{
+				WriteBackConfig: &WriteBackConfig{
+					GitRepo:    "https://github.com/example/repo.git",
+					GitBranch:  "main",
+					GitCredsID: "repocreds",
+				},
+			},
+		}
+		pw2 := &PendingWrite{
+			ResolvedBranch: "main",
+			App: &ApplicationImages{
+				WriteBackConfig: &WriteBackConfig{
+					GitRepo:    "https://github.com/example/repo.git",
+					GitBranch:  "main",
+					GitCredsID: "repocreds",
+				},
+			},
+		}
+		pw3 := &PendingWrite{
+			ResolvedBranch: "staging",
+			App: &ApplicationImages{
+				WriteBackConfig: &WriteBackConfig{
+					GitRepo:    "https://github.com/example/repo.git",
+					GitBranch:  "staging",
+					GitCredsID: "repocreds",
+				},
+			},
+		}
+		pw4 := &PendingWrite{
+			ResolvedBranch: "main",
+			App: &ApplicationImages{
+				WriteBackConfig: &WriteBackConfig{
+					GitRepo:    "https://github.com/other/repo.git",
+					GitBranch:  "main",
+					GitCredsID: "repocreds",
+				},
+			},
+		}
+
+		assert.Equal(t, pw1.BatchKey(), pw2.BatchKey(), "Same repo+branch+creds should have same key")
+		assert.NotEqual(t, pw1.BatchKey(), pw3.BatchKey(), "Different branches should have different keys")
+		assert.NotEqual(t, pw1.BatchKey(), pw4.BatchKey(), "Different repos should have different keys")
+	})
+
+	t.Run("Uses default branch placeholder when empty", func(t *testing.T) {
+		pw := &PendingWrite{
+			ResolvedBranch: "",
+			App: &ApplicationImages{
+				WriteBackConfig: &WriteBackConfig{
+					GitRepo:    "https://github.com/example/repo.git",
+					GitBranch:  "",
+					GitCredsID: "repocreds",
+				},
+			},
+		}
+		assert.Contains(t, pw.BatchKey(), "_default_")
+	})
+
+	t.Run("Groups by resolved branch not annotation branch", func(t *testing.T) {
+		// Two apps pointing at same repo, no annotation branch, but different targetRevisions
+		pwMaster := &PendingWrite{
+			ResolvedBranch: "master",
+			App: &ApplicationImages{
+				WriteBackConfig: &WriteBackConfig{
+					GitRepo:    "https://github.com/example/repo.git",
+					GitCredsID: "repocreds",
+				},
+			},
+		}
+		pwFeature := &PendingWrite{
+			ResolvedBranch: "feature/my-branch",
+			App: &ApplicationImages{
+				WriteBackConfig: &WriteBackConfig{
+					GitRepo:    "https://github.com/example/repo.git",
+					GitCredsID: "repocreds",
+				},
+			},
+		}
+		assert.NotEqual(t, pwMaster.BatchKey(), pwFeature.BatchKey(),
+			"Apps with different resolved branches must NOT be batched together")
+		assert.Contains(t, pwMaster.BatchKey(), "master")
+		assert.Contains(t, pwFeature.BatchKey(), "feature/my-branch")
+	})
+
+	t.Run("Separates by credential source", func(t *testing.T) {
+		pwRepocreds := &PendingWrite{
+			ResolvedBranch: "main",
+			App: &ApplicationImages{
+				WriteBackConfig: &WriteBackConfig{
+					GitRepo:    "https://github.com/example/repo.git",
+					GitCredsID: "repocreds",
+				},
+			},
+		}
+		pwSecret := &PendingWrite{
+			ResolvedBranch: "main",
+			App: &ApplicationImages{
+				WriteBackConfig: &WriteBackConfig{
+					GitRepo:    "https://github.com/example/repo.git",
+					GitCredsID: "secret:myns/my-git-secret",
+				},
+			},
+		}
+		pwSecretSame := &PendingWrite{
+			ResolvedBranch: "main",
+			App: &ApplicationImages{
+				WriteBackConfig: &WriteBackConfig{
+					GitRepo:    "https://github.com/example/repo.git",
+					GitCredsID: "secret:myns/my-git-secret",
+				},
+			},
+		}
+		assert.NotEqual(t, pwRepocreds.BatchKey(), pwSecret.BatchKey(),
+			"Apps with different credential sources must NOT be batched together")
+		assert.Equal(t, pwSecret.BatchKey(), pwSecretSame.BatchKey(),
+			"Apps with same credential source should be batched together")
+	})
+}
+
+func Test_buildBatchCommitMessage(t *testing.T) {
+	t.Run("Single app uses app's own message", func(t *testing.T) {
+		writes := []*PendingWrite{
+			{
+				AppName: "ns/myapp",
+				App: &ApplicationImages{
+					WriteBackConfig: &WriteBackConfig{
+						GitCommitMessage: "build: update myapp",
+					},
+				},
+				ChangeList: []ChangeEntry{},
+			},
+		}
+		msg := buildBatchCommitMessage(writes)
+		assert.Equal(t, "build: update myapp", msg)
+	})
+
+	t.Run("Multiple apps get combined message", func(t *testing.T) {
+		writes := []*PendingWrite{
+			{
+				AppName: "ns/app1",
+				App: &ApplicationImages{
+					WriteBackConfig: &WriteBackConfig{},
+				},
+				ChangeList: []ChangeEntry{
+					{
+						Image:  image.NewFromIdentifier("nginx"),
+						OldTag: tag.NewImageTag("1.0", time.Now(), ""),
+						NewTag: tag.NewImageTag("1.1", time.Now(), ""),
+					},
+				},
+			},
+			{
+				AppName: "ns/app2",
+				App: &ApplicationImages{
+					WriteBackConfig: &WriteBackConfig{},
+				},
+				ChangeList: []ChangeEntry{
+					{
+						Image:  image.NewFromIdentifier("redis"),
+						OldTag: tag.NewImageTag("6.0", time.Now(), ""),
+						NewTag: tag.NewImageTag("7.0", time.Now(), ""),
+					},
+				},
+			},
+		}
+		msg := buildBatchCommitMessage(writes)
+		assert.Contains(t, msg, "batch update of 2 application(s)")
+		assert.Contains(t, msg, "ns/app1")
+		assert.Contains(t, msg, "ns/app2")
+		assert.Contains(t, msg, "nginx")
+		assert.Contains(t, msg, "redis")
+	})
+}
