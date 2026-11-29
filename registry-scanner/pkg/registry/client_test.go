@@ -66,6 +66,12 @@ func TestNewRepository_ACR_Actions(t *testing.T) {
 			"https://test.azurecr.io",
 			"https://prod-registry.azurecr.io",
 			"https://dev.azurecr.io/v2",
+			"https://myregistry.azurecr.cn",
+			"https://myregistry.azurecr.us",
+			"https://myregistry.azurecr.cn/v2",
+			"https://myregistry.azurecr.us:443",
+			"https://MyRegistry.AzureCR.CN",
+			"myregistry.azurecr.us",
 		}
 		for _, registryAPI := range acrURLs {
 			actions := getTokenActions(registryAPI)
@@ -84,6 +90,19 @@ func TestNewRepository_ACR_Actions(t *testing.T) {
 			"https://registry.gitlab.com",
 		}
 		for _, registryAPI := range nonACRURLs {
+			actions := getTokenActions(registryAPI)
+			assert.Equal(t, []string{"pull"}, actions,
+				"Non-ACR endpoint %s should only have pull action", registryAPI)
+		}
+	})
+
+	t.Run("Non-ACR host embedding a sovereign ACR suffix only includes pull action", func(t *testing.T) {
+		lookalikeURLs := []string{
+			"https://myregistry.azurecr.cn.example.com",
+			"https://myregistry.azurecr.us.example.com",
+			"https://registry.example.com/myregistry.azurecr.cn",
+		}
+		for _, registryAPI := range lookalikeURLs {
 			actions := getTokenActions(registryAPI)
 			assert.Equal(t, []string{"pull"}, actions,
 				"Non-ACR endpoint %s should only have pull action", registryAPI)

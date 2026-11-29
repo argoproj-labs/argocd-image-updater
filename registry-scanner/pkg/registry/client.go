@@ -354,6 +354,36 @@ func v2RootURL(u *url.URL) (url.URL, bool) {
 	return url.URL{Scheme: u.Scheme, Host: u.Host, Path: path}, true
 }
 
+// acrSovereignDomainSuffixes are the Azure Container Registry login server
+// domains in Azure in China and Azure Government.
+var acrSovereignDomainSuffixes = []string{".azurecr.cn", ".azurecr.us"}
+
+func isACR(registryAPI string) bool {
+	if strings.Contains(registryAPI, ".azurecr.io") {
+		return true
+	}
+	host := registryHostname(registryAPI)
+	for _, suffix := range acrSovereignDomainSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// registryHostname returns the lowercased hostname of a registry API URL,
+// without the port. A value without a scheme is treated as a bare host.
+func registryHostname(registryAPI string) string {
+	if !strings.Contains(registryAPI, "://") {
+		registryAPI = "https://" + registryAPI
+	}
+	u, err := url.Parse(registryAPI)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
 // getTokenActions returns the list of OAuth2 Bearer token actions to request
 // for the given registry API. Extend this function when a registry requires
 // additional scopes beyond the default "pull".
@@ -361,7 +391,7 @@ func getTokenActions(registryAPI string) []string {
 	switch {
 
 	// ACR endpoints require additional metadata_read and content_read actions
-	case strings.Contains(registryAPI, ".azurecr.io"):
+	case isACR(registryAPI):
 		return []string{"pull", "metadata_read", "content_read"}
 
 	// default registry actions
