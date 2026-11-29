@@ -354,17 +354,34 @@ func v2RootURL(u *url.URL) (url.URL, bool) {
 	return url.URL{Scheme: u.Scheme, Host: u.Host, Path: path}, true
 }
 
-// acrDomainSuffixes are the Azure Container Registry login server domains in
-// Azure public cloud, Azure in China and Azure Government.
-var acrDomainSuffixes = []string{".azurecr.io", ".azurecr.cn", ".azurecr.us"}
+// acrSovereignDomainSuffixes are the Azure Container Registry login server
+// domains in Azure in China and Azure Government.
+var acrSovereignDomainSuffixes = []string{".azurecr.cn", ".azurecr.us"}
 
 func isACR(registryAPI string) bool {
-	for _, suffix := range acrDomainSuffixes {
-		if strings.Contains(registryAPI, suffix) {
+	if strings.Contains(registryAPI, ".azurecr.io") {
+		return true
+	}
+	host := registryHostname(registryAPI)
+	for _, suffix := range acrSovereignDomainSuffixes {
+		if strings.HasSuffix(host, suffix) {
 			return true
 		}
 	}
 	return false
+}
+
+// registryHostname returns the lowercased hostname of a registry API URL,
+// without the port. A value without a scheme is treated as a bare host.
+func registryHostname(registryAPI string) string {
+	if !strings.Contains(registryAPI, "://") {
+		registryAPI = "https://" + registryAPI
+	}
+	u, err := url.Parse(registryAPI)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
 }
 
 // getTokenActions returns the list of OAuth2 Bearer token actions to request
