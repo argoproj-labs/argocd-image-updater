@@ -64,14 +64,16 @@ data:
   # enable the webhook server
   webhook.enable: "true"
   # (OPTIONAL) set the port for the webhook server
-  webhook.port: <Value between 0 - 65535>
+  webhook.port: "<Value between 0 - 65535>"
 ```
 
 The pods read these values only at startup, so restart the Deployment after
-editing the ConfigMap:
+editing the ConfigMap. With the default install manifests, run:
 ```bash
 kubectl -n <namespace> rollout restart deployment/argocd-image-updater-controller
 ```
+Other installs, such as Helm, may name the Deployment differently; find its
+name with `kubectl -n <namespace> get deployments`.
 
 If you plan to use the webhook command for the server then the
 `argocd-image-updater-controller` Deployment must be updated. The shipped
