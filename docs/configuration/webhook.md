@@ -67,21 +67,43 @@ data:
   webhook.port: <Value between 0 - 65535>
 ```
 
+The pods read these values only at startup, so restart the Deployment after
+editing the ConfigMap:
+```bash
+kubectl -n <namespace> rollout restart deployment/argocd-image-updater-controller
+```
+
 If you plan to use the webhook command for the server then the
-`argocd-image-updater-controller` Deployment must be updated. Adjustments to the `argocd-image-updater-config` 
-ConfigMap are optional. 
+`argocd-image-updater-controller` Deployment must be updated. The shipped
+probes target port `8081`, which only the `run` command serves, so point them
+at the webhook server's `/healthz` endpoint (use `scheme: HTTP` if TLS is
+disabled). The webhook command listens on port `8080` by default, but the
+shipped `argocd-image-updater-service` Service and `allow-webhook-traffic`
+NetworkPolicy target `8082`, so also set `webhook.port` in the
+`argocd-image-updater-config` ConfigMap.
 ```yaml
-# argocd-image-updater-controller Deployment, container args need to be changed to webhook
+# argocd-image-updater-controller Deployment: change the container args to webhook
+# and probe the webhook server
 spec:
   template:
     spec:
       containers:
       - args:
         - webhook
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8082
+            scheme: HTTPS
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8082
+            scheme: HTTPS
 ---
-# (OPTIONAL) argocd-image-updater-config ConfigMap, edit to change the webhook server port
+# argocd-image-updater-config ConfigMap: match the port the Service targets
 data:
-  webhook.port: <Value between 0 - 65535>
+  webhook.port: "8082"
 ```
 
 ## Endpoints
