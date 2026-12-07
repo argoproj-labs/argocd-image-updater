@@ -2182,6 +2182,132 @@ registries:
 		assert.Equal(t, v1alpha1.KustomizeImage("gcr.io/test/pin-failure:1.0.1"), appImages.Application.Spec.Source.Kustomize.Images[0])
 	})
 
+	t.Run("Test pinDigest handles incomplete current image references", func(t *testing.T) {
+		const (
+			imageName   = "gcr.io/test/pin-reference-matrix"
+			selectedTag = "1.0.2"
+		)
+		payload := []byte(`{"schemaVersion":2}`)
+		selectedDigest := godigest.FromBytes(payload).String()
+		oldDigest := godigest.FromBytes([]byte(`{"schemaVersion":1}`)).String()
+
+		testCases := []struct {
+			name            string
+			currentImage    string
+			currentSpecTag  string
+			expectedUpdates int
+			expectedSpecTag string
+		}{
+			{
+				name:            "same unpinned tag is pinned",
+				currentImage:    imageName + ":" + selectedTag,
+				currentSpecTag:  selectedTag,
+				expectedUpdates: 1,
+				expectedSpecTag: selectedTag + "@" + selectedDigest,
+			},
+			{
+				name:            "matching bare digest adds the selected tag to the unpinned spec",
+				currentImage:    imageName + "@" + selectedDigest,
+				currentSpecTag:  selectedTag,
+				expectedUpdates: 1,
+				expectedSpecTag: selectedTag + "@" + selectedDigest,
+			},
+			{
+				name:            "stale bare digest is updated",
+				currentImage:    imageName + "@" + oldDigest,
+				currentSpecTag:  selectedTag,
+				expectedUpdates: 1,
+				expectedSpecTag: selectedTag + "@" + selectedDigest,
+			},
+			{
+				name:            "same tag with stale digest is updated",
+				currentImage:    imageName + ":" + selectedTag + "@" + oldDigest,
+				currentSpecTag:  selectedTag + "@" + oldDigest,
+				expectedUpdates: 1,
+				expectedSpecTag: selectedTag + "@" + selectedDigest,
+			},
+			{
+				name:            "already pinned reference is unchanged",
+				currentImage:    imageName + ":" + selectedTag + "@" + selectedDigest,
+				currentSpecTag:  selectedTag + "@" + selectedDigest,
+				expectedUpdates: 0,
+				expectedSpecTag: selectedTag + "@" + selectedDigest,
+			},
+			{
+				name:            "image with no tag or digest is pinned",
+				currentImage:    imageName,
+				currentSpecTag:  "latest",
+				expectedUpdates: 1,
+				expectedSpecTag: selectedTag + "@" + selectedDigest,
+			},
+		}
+
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				manifest := regmock.Manifest{}
+				manifest.On("Payload").Return(schema2.MediaTypeManifest, payload, nil)
+				mockClientFn := func(endpoint *registry.RegistryEndpoint, username, password string) (registry.RegistryClient, error) {
+					regMock := regmock.RegistryClient{}
+					regMock.On("NewRepository", mock.Anything, mock.Anything).Return(nil)
+					regMock.On("Tags", mock.Anything).Return([]string{selectedTag}, nil)
+					regMock.On("ManifestForTag", mock.Anything, selectedTag).Return(&manifest, nil)
+					return &regMock, nil
+				}
+
+				argoClient := argomock.ArgoCD{}
+				argoClient.On("UpdateSpec", mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
+				kubeClient := kube.ImageUpdaterKubernetesClient{
+					KubeClient: &registryKube.KubernetesClient{
+						Clientset: fake.NewFakeKubeClient(),
+					},
+				}
+
+				img := NewImage(image.NewFromIdentifier("app=" + imageName))
+				img.UpdateStrategy = image.StrategyAlphabetical
+				img.PinDigest = true
+				img.HelmImageName = "image.name"
+				img.HelmImageTag = "image.tag"
+				appImages := &ApplicationImages{
+					Application: v1alpha1.Application{
+						ObjectMeta: v1.ObjectMeta{Name: "pin-reference-matrix-app", Namespace: "test"},
+						Spec: v1alpha1.ApplicationSpec{
+							Source: &v1alpha1.ApplicationSource{
+								Helm: &v1alpha1.ApplicationSourceHelm{Parameters: []v1alpha1.HelmParameter{
+									{Name: "image.name", Value: imageName, ForceString: true},
+									{Name: "image.tag", Value: tc.currentSpecTag, ForceString: true},
+								}},
+							},
+						},
+						Status: v1alpha1.ApplicationStatus{
+							SourceType: v1alpha1.ApplicationSourceTypeHelm,
+							Summary:    v1alpha1.ApplicationSummary{Images: []string{tc.currentImage}},
+						},
+					},
+					Images:          ImageList{img},
+					WriteBackConfig: &WriteBackConfig{Method: WriteBackApplication},
+				}
+
+				res := UpdateApplication(context.Background(), &UpdateConfiguration{
+					NewRegFN:   mockClientFn,
+					ArgoClient: &argoClient,
+					KubeClient: &kubeClient,
+					UpdateApp:  appImages,
+				}, NewSyncIterationState())
+
+				assert.Equal(t, 0, res.NumErrors)
+				assert.Equal(t, 1, res.NumImagesConsidered)
+				assert.Equal(t, tc.expectedUpdates, res.NumImagesUpdated)
+				tagValue := ""
+				for _, param := range appImages.Application.Spec.Source.Helm.Parameters {
+					if param.Name == "image.tag" {
+						tagValue = param.Value
+					}
+				}
+				assert.Equal(t, tc.expectedSpecTag, tagValue)
+			})
+		}
+	})
+
 	t.Run("Test Kubernetes Job with forceUpdate and digest strategy (issue #1344)", func(t *testing.T) {
 		// This test reproduces the scenario from issue #1344:
 		// - Application uses a Kubernetes Job (not in app.Status.Summary.Images)
