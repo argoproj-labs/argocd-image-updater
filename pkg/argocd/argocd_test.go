@@ -5400,6 +5400,194 @@ func Test_FilterApplicationsForUpdate(t *testing.T) {
 			expectedKeys: []string{"testns/wbc-annotation-app"},
 		},
 		{
+			name: "UseAnnotations: reads pull request config from annotations",
+			initialApps: []client.Object{
+				&v1alpha1.Application{
+					ObjectMeta: v1.ObjectMeta{
+						Name:      "pr-annotation-app",
+						Namespace: "testns",
+						Annotations: map[string]string{
+							ImageUpdaterAnnotation:        "web=nginx:1.21",
+							WriteBackMethodAnnotation:     "git",
+							WriteBackTargetAnnotation:     "helmvalues:./values.yaml",
+							GitBranchAnnotation:           "main",
+							GitRepositoryAnnotation:       "https://github.com/example/repo.git",
+							PullRequestProviderAnnotation: "github",
+							PullRequestLabelsAnnotation:   "image-update,automated",
+						},
+					},
+					Spec: v1alpha1.ApplicationSpec{
+						Source: &v1alpha1.ApplicationSource{
+							RepoURL:        "https://github.com/example/repo.git",
+							TargetRevision: "main",
+							Path:           "helm",
+						},
+					},
+					Status: v1alpha1.ApplicationStatus{SourceType: v1alpha1.ApplicationSourceTypeHelm},
+				},
+			},
+			imageUpdaterCR: &api.ImageUpdater{
+				ObjectMeta: v1.ObjectMeta{Name: "test-updater", Namespace: "testns"},
+				Spec: api.ImageUpdaterSpec{
+					ApplicationRefs: []api.ApplicationRef{
+						{
+							NamePattern:    "pr-annotation-app",
+							UseAnnotations: new(true),
+						},
+					},
+				},
+			},
+			expectedKeys: []string{"testns/pr-annotation-app"},
+		},
+		{
+			name: "UseAnnotations: trims and deduplicates pull request labels from annotations",
+			initialApps: []client.Object{
+				&v1alpha1.Application{
+					ObjectMeta: v1.ObjectMeta{
+						Name:      "pr-labels-app",
+						Namespace: "testns",
+						Annotations: map[string]string{
+							ImageUpdaterAnnotation:        "web=nginx:1.21",
+							WriteBackMethodAnnotation:     "git",
+							WriteBackTargetAnnotation:     "helmvalues:./values.yaml",
+							GitBranchAnnotation:           "main",
+							PullRequestProviderAnnotation: "gitea",
+							PullRequestLabelsAnnotation:   " image-update , , automated,image-update ",
+						},
+					},
+					Spec: v1alpha1.ApplicationSpec{
+						Source: &v1alpha1.ApplicationSource{
+							RepoURL:        "https://github.com/example/repo.git",
+							TargetRevision: "main",
+							Path:           "helm",
+						},
+					},
+					Status: v1alpha1.ApplicationStatus{SourceType: v1alpha1.ApplicationSourceTypeHelm},
+				},
+			},
+			imageUpdaterCR: &api.ImageUpdater{
+				ObjectMeta: v1.ObjectMeta{Name: "test-updater", Namespace: "testns"},
+				Spec: api.ImageUpdaterSpec{
+					ApplicationRefs: []api.ApplicationRef{
+						{
+							NamePattern:    "pr-labels-app",
+							UseAnnotations: new(true),
+						},
+					},
+				},
+			},
+			expectedKeys: []string{"testns/pr-labels-app"},
+		},
+		{
+			name: "UseAnnotations: skips app with an unsupported pull request provider",
+			initialApps: []client.Object{
+				&v1alpha1.Application{
+					ObjectMeta: v1.ObjectMeta{
+						Name:      "pr-bad-provider-app",
+						Namespace: "testns",
+						Annotations: map[string]string{
+							ImageUpdaterAnnotation:        "web=nginx:1.21",
+							WriteBackMethodAnnotation:     "git",
+							PullRequestProviderAnnotation: "bitbucket",
+						},
+					},
+					Spec: v1alpha1.ApplicationSpec{
+						Source: &v1alpha1.ApplicationSource{
+							RepoURL:        "https://github.com/example/repo.git",
+							TargetRevision: "main",
+							Path:           "helm",
+						},
+					},
+					Status: v1alpha1.ApplicationStatus{SourceType: v1alpha1.ApplicationSourceTypeHelm},
+				},
+			},
+			imageUpdaterCR: &api.ImageUpdater{
+				ObjectMeta: v1.ObjectMeta{Name: "test-updater", Namespace: "testns"},
+				Spec: api.ImageUpdaterSpec{
+					ApplicationRefs: []api.ApplicationRef{
+						{
+							NamePattern:    "pr-bad-provider-app",
+							UseAnnotations: new(true),
+						},
+					},
+				},
+			},
+			expectedKeys: []string{}, // App should be skipped due to the invalid provider
+		},
+		{
+			name: "UseAnnotations: skips app with colon git-branch format in pull request mode",
+			initialApps: []client.Object{
+				&v1alpha1.Application{
+					ObjectMeta: v1.ObjectMeta{
+						Name:      "pr-colon-branch-app",
+						Namespace: "testns",
+						Annotations: map[string]string{
+							ImageUpdaterAnnotation:        "web=nginx:1.21",
+							WriteBackMethodAnnotation:     "git",
+							GitBranchAnnotation:           "main:image-updates",
+							PullRequestProviderAnnotation: "github",
+						},
+					},
+					Spec: v1alpha1.ApplicationSpec{
+						Source: &v1alpha1.ApplicationSource{
+							RepoURL:        "https://github.com/example/repo.git",
+							TargetRevision: "main",
+							Path:           "helm",
+						},
+					},
+					Status: v1alpha1.ApplicationStatus{SourceType: v1alpha1.ApplicationSourceTypeHelm},
+				},
+			},
+			imageUpdaterCR: &api.ImageUpdater{
+				ObjectMeta: v1.ObjectMeta{Name: "test-updater", Namespace: "testns"},
+				Spec: api.ImageUpdaterSpec{
+					ApplicationRefs: []api.ApplicationRef{
+						{
+							NamePattern:    "pr-colon-branch-app",
+							UseAnnotations: new(true),
+						},
+					},
+				},
+			},
+			expectedKeys: []string{}, // App should be skipped: PR mode rejects base:target branches
+		},
+		{
+			name: "UseAnnotations: skips app with pull request provider and argocd write-back method",
+			initialApps: []client.Object{
+				&v1alpha1.Application{
+					ObjectMeta: v1.ObjectMeta{
+						Name:      "pr-argocd-method-app",
+						Namespace: "testns",
+						Annotations: map[string]string{
+							ImageUpdaterAnnotation:        "web=nginx:1.21",
+							WriteBackMethodAnnotation:     "argocd",
+							PullRequestProviderAnnotation: "github",
+						},
+					},
+					Spec: v1alpha1.ApplicationSpec{
+						Source: &v1alpha1.ApplicationSource{
+							RepoURL:        "https://github.com/example/repo.git",
+							TargetRevision: "main",
+							Path:           "helm",
+						},
+					},
+					Status: v1alpha1.ApplicationStatus{SourceType: v1alpha1.ApplicationSourceTypeHelm},
+				},
+			},
+			imageUpdaterCR: &api.ImageUpdater{
+				ObjectMeta: v1.ObjectMeta{Name: "test-updater", Namespace: "testns"},
+				Spec: api.ImageUpdaterSpec{
+					ApplicationRefs: []api.ApplicationRef{
+						{
+							NamePattern:    "pr-argocd-method-app",
+							UseAnnotations: new(true),
+						},
+					},
+				},
+			},
+			expectedKeys: []string{}, // App should be skipped: PRs require the git write-back method
+		},
+		{
 			// No imagesVerification configured at any level:
 			// mergeImagesVerification(nil,nil) returns nil → newImageFromImagesVerification
 			// exits early → EnableVerification=false → image proceeds normally.
@@ -5628,6 +5816,24 @@ func Test_FilterApplicationsForUpdate(t *testing.T) {
 				}
 				require.NotNil(t, webImage, "web image should be found")
 				assert.Equal(t, image.StrategySemVer, webImage.UpdateStrategy, "web image should have semver strategy from per-image annotation, overriding application-wide latest")
+			}
+
+			if tc.name == "UseAnnotations: reads pull request config from annotations" {
+				appKey := "testns/pr-annotation-app"
+				require.Contains(t, appsForUpdate, appKey)
+				wbc := appsForUpdate[appKey].WriteBackConfig
+				assert.Equal(t, WriteBackGit, wbc.Method)
+				assert.Equal(t, "main", wbc.GitBranch)
+				assert.Equal(t, PRProviderGitHub, wbc.PRProvider)
+				assert.Equal(t, []string{"image-update", "automated"}, wbc.PRLabels)
+			}
+
+			if tc.name == "UseAnnotations: trims and deduplicates pull request labels from annotations" {
+				appKey := "testns/pr-labels-app"
+				require.Contains(t, appsForUpdate, appKey)
+				wbc := appsForUpdate[appKey].WriteBackConfig
+				assert.Equal(t, PRProviderGitea, wbc.PRProvider)
+				assert.Equal(t, []string{"image-update", "automated"}, wbc.PRLabels)
 			}
 
 			// Custom verification that app-level ImagesVerification (set on the

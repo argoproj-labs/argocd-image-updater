@@ -196,6 +196,57 @@ PR branch, avoiding duplicate pull requests.
 For Azure Repos, see the [Azure DevOps configuration example](../basics/update-methods.md#azure-devops).
 For Gitea or Forgejo, see the [Gitea configuration example](../basics/update-methods.md#gitea).
 
+## Pull Request write-back for ApplicationSet-generated Applications
+
+When one `ImageUpdater` manages many generated Applications, each Application
+can carry its own PR write-back configuration through annotations. The CR only
+selects the Applications:
+
+```yaml
+apiVersion: argocd-image-updater.argoproj.io/v1alpha1
+kind: ImageUpdater
+metadata:
+  name: my-annotation-image-updater
+  namespace: argocd
+spec:
+  applicationRefs:
+    - namePattern: "*"
+      labelSelectors:
+        matchLabels:
+          image-updater: my-annotation-image-updater
+      useAnnotations: true
+```
+
+The generated Application (for example from an ApplicationSet template) provides
+the image and PR configuration:
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: my-app
+  namespace: argocd
+  labels:
+    image-updater: my-annotation-image-updater
+  annotations:
+    argocd-image-updater.argoproj.io/image-list: api=registry.com/myorg/api:1.x
+    argocd-image-updater.argoproj.io/api.update-strategy: semver
+    # HTTPS PAT or GitHub App credentials are required; SSH is not supported for PR mode.
+    argocd-image-updater.argoproj.io/write-back-method: git:secret:argocd/git-creds
+    argocd-image-updater.argoproj.io/git-repository: https://github.com/myorg/myrepo.git
+    # Specify only the base branch; the colon "base:target" format is not
+    # supported in PR mode and causes the Application to be skipped.
+    argocd-image-updater.argoproj.io/git-branch: main
+    argocd-image-updater.argoproj.io/write-back-target: helmvalues:/helm/values.yaml
+    argocd-image-updater.argoproj.io/pull-request-provider: github
+    argocd-image-updater.argoproj.io/pull-request-labels: image-update,automated
+```
+
+With `useAnnotations: true` the CR's `writeBackConfig` is ignored entirely, so
+the pull request settings must come from the annotations. See
+[Git Pull Request](../basics/update-methods.md#method-git-pull-request) for
+details.
+
 ## Using `semver` update strategy with version constraints
 
 ```yaml

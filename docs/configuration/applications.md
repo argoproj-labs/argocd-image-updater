@@ -236,6 +236,11 @@ annotations. This is particularly useful when you have hundreds of ApplicationSe
 generating thousands of Applications, as it avoids the need to create a separate
 ImageUpdater CR for each Application.
 
+Pull request write-back is also available through annotations, so generated
+Applications can target protected branches. See
+[Git Pull Request](../basics/update-methods.md#method-git-pull-request) for the
+`pull-request-provider` and `pull-request-labels` annotations.
+
 !!!warning "Performance Consideration"
     When using `useAnnotations: true` with `namePattern: "*"` and
     no `labelSelectors`, the ImageUpdater will attempt to process **all Applications**

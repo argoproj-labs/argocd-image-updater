@@ -206,6 +206,38 @@ spec:
       writeBackTarget: "helmvalues:./values.yaml"
 ```
 
+#### Pull Request Write-Back
+
+Pull request write-back is available in both configuration styles. The
+`pull-request-provider` and `pull-request-labels` annotations are **not** legacy
+`0.x` annotations: they were added for `useAnnotations: true` and only exist in
+`1.6.0` and later.
+
+**Annotations:**
+```yaml
+argocd-image-updater.argoproj.io/write-back-method: git:secret:argocd/git-creds
+argocd-image-updater.argoproj.io/git-branch: main
+argocd-image-updater.argoproj.io/pull-request-provider: github
+argocd-image-updater.argoproj.io/pull-request-labels: image-update,automated
+```
+
+**Equivalent CR:**
+```yaml
+spec:
+  writeBackConfig:
+    method: "git:secret:argocd/git-creds"
+    gitConfig:
+      branch: "main"
+      pullRequest:
+        github: {}
+        labels:
+          - image-update
+          - automated
+```
+
+See [Git Pull Request](../basics/update-methods.md#method-git-pull-request) for
+the full behaviour of both styles.
+
 ## Complete Migration Example
 
 Here's a complete example showing the migration from annotations to CRD:
