@@ -606,8 +606,11 @@ provider, when it is combined with `write-back-method: argocd`, or when
 
     Configuring a branch value that contains a colon (`:`) together with
     `pullRequest` is a validation error and will prevent the `ImageUpdater` CR
-    from being reconciled. The same applies to the `git-branch` annotation when
-    `pull-request-provider` is set.
+    from being reconciled.
+
+    When `pull-request-provider` is set, a colon in the `git-branch` annotation
+    causes the matching Application reference to be skipped, but does not
+    prevent the `ImageUpdater` CR from being reconciled.
 
 The head branch (PR source) is derived automatically by the controller using
 the template `image-updater-<targetKey>-<sha256>`, where `<targetKey>` is
