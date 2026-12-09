@@ -3,13 +3,24 @@
 package argocd
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	argocdapi "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	iuapi "github.com/argoproj-labs/argocd-image-updater/api/v1alpha1"
 )
+
+func mustGetWriteBackConfigFromAnnotations(t *testing.T, app *argocdapi.Application) *iuapi.WriteBackConfig {
+	t.Helper()
+	result, err := getWriteBackConfigFromAnnotations(app)
+	require.NoError(t, err)
+	return result
+}
 
 func Test_getImageUpdateStrategyAnnotations(t *testing.T) {
 	t.Run("should return application-wide annotations when alias is empty", func(t *testing.T) {
@@ -57,7 +68,7 @@ func Test_getWriteBackConfigFromAnnotations(t *testing.T) {
 			},
 		}
 
-		result := getWriteBackConfigFromAnnotations(app)
+		result := mustGetWriteBackConfigFromAnnotations(t, app)
 		assert.Nil(t, result)
 	})
 
@@ -75,7 +86,7 @@ func Test_getWriteBackConfigFromAnnotations(t *testing.T) {
 			},
 		}
 
-		result := getWriteBackConfigFromAnnotations(app)
+		result := mustGetWriteBackConfigFromAnnotations(t, app)
 		assert.Nil(t, result)
 	})
 
@@ -90,7 +101,7 @@ func Test_getWriteBackConfigFromAnnotations(t *testing.T) {
 			},
 		}
 
-		result := getWriteBackConfigFromAnnotations(app)
+		result := mustGetWriteBackConfigFromAnnotations(t, app)
 		require.NotNil(t, result)
 		assert.NotNil(t, result.Method)
 		assert.Equal(t, "argocd", *result.Method)
@@ -108,7 +119,7 @@ func Test_getWriteBackConfigFromAnnotations(t *testing.T) {
 			},
 		}
 
-		result := getWriteBackConfigFromAnnotations(app)
+		result := mustGetWriteBackConfigFromAnnotations(t, app)
 		require.NotNil(t, result)
 		assert.NotNil(t, result.Method)
 		assert.Equal(t, "git", *result.Method)
@@ -125,7 +136,7 @@ func Test_getWriteBackConfigFromAnnotations(t *testing.T) {
 			},
 		}
 
-		result := getWriteBackConfigFromAnnotations(app)
+		result := mustGetWriteBackConfigFromAnnotations(t, app)
 		require.NotNil(t, result)
 		require.NotNil(t, result.GitConfig)
 		assert.NotNil(t, result.GitConfig.WriteBackTarget)
@@ -148,7 +159,7 @@ func Test_getWriteBackConfigFromAnnotations(t *testing.T) {
 			},
 		}
 
-		result := getWriteBackConfigFromAnnotations(app)
+		result := mustGetWriteBackConfigFromAnnotations(t, app)
 		require.NotNil(t, result)
 		require.NotNil(t, result.GitConfig)
 		assert.NotNil(t, result.GitConfig.WriteBackTarget)
@@ -173,7 +184,7 @@ func Test_getWriteBackConfigFromAnnotations(t *testing.T) {
 			},
 		}
 
-		result := getWriteBackConfigFromAnnotations(app)
+		result := mustGetWriteBackConfigFromAnnotations(t, app)
 		require.NotNil(t, result)
 		assert.NotNil(t, result.Method)
 		assert.Equal(t, "git", *result.Method)
@@ -200,7 +211,7 @@ func Test_getWriteBackConfigFromAnnotations(t *testing.T) {
 			},
 		}
 
-		result := getWriteBackConfigFromAnnotations(app)
+		result := mustGetWriteBackConfigFromAnnotations(t, app)
 		require.NotNil(t, result)
 		assert.NotNil(t, result.Method)
 		assert.Equal(t, "git", *result.Method)
@@ -225,7 +236,7 @@ func Test_getWriteBackConfigFromAnnotations(t *testing.T) {
 			},
 		}
 
-		result := getWriteBackConfigFromAnnotations(app)
+		result := mustGetWriteBackConfigFromAnnotations(t, app)
 		require.NotNil(t, result)
 		require.NotNil(t, result.GitConfig)
 		// All three git-related fields should be set
@@ -245,7 +256,7 @@ func Test_getWriteBackConfigFromAnnotations(t *testing.T) {
 			},
 		}
 
-		result := getWriteBackConfigFromAnnotations(app)
+		result := mustGetWriteBackConfigFromAnnotations(t, app)
 		require.NotNil(t, result)
 		assert.NotNil(t, result.Method)
 		assert.Equal(t, "git:https://github.com/example/repo.git", *result.Method)
@@ -262,7 +273,7 @@ func Test_getWriteBackConfigFromAnnotations(t *testing.T) {
 			},
 		}
 
-		result := getWriteBackConfigFromAnnotations(app)
+		result := mustGetWriteBackConfigFromAnnotations(t, app)
 		require.NotNil(t, result)
 		require.NotNil(t, result.GitConfig)
 		assert.NotNil(t, result.GitConfig.WriteBackTarget)
@@ -280,11 +291,134 @@ func Test_getWriteBackConfigFromAnnotations(t *testing.T) {
 			},
 		}
 
-		result := getWriteBackConfigFromAnnotations(app)
+		result := mustGetWriteBackConfigFromAnnotations(t, app)
 		require.NotNil(t, result)
 		require.NotNil(t, result.GitConfig)
 		assert.NotNil(t, result.GitConfig.Branch)
 		assert.Equal(t, "main:update-branch", *result.GitConfig.Branch)
+	})
+
+	t.Run("should parse pull request provider and labels", func(t *testing.T) {
+		app := &argocdapi.Application{
+			ObjectMeta: v1.ObjectMeta{Annotations: map[string]string{
+				WriteBackMethodAnnotation:     "git:secret:git-creds",
+				PullRequestProviderAnnotation: " GitHub ",
+				PullRequestLabelsAnnotation:   " image-update, , automated ",
+			}},
+		}
+
+		result, err := getWriteBackConfigFromAnnotations(app)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.NotNil(t, result.GitConfig)
+		require.NotNil(t, result.GitConfig.PullRequest)
+		assert.IsType(t, &iuapi.PullRequestGitHub{}, result.GitConfig.PullRequest.GitHub)
+		assert.Equal(t, []string{"image-update", "automated"}, result.GitConfig.PullRequest.Labels)
+	})
+
+	t.Run("should support every pull request provider", func(t *testing.T) {
+		providers := []struct {
+			name string
+			want any
+		}{
+			{name: "github", want: &iuapi.PullRequestGitHub{}},
+			{name: "gitlab", want: &iuapi.PullRequestGitLab{}},
+			{name: "azuredevops", want: &iuapi.PullRequestAzureDevOps{}},
+			{name: "gitea", want: &iuapi.PullRequestGitea{}},
+		}
+		for _, tc := range providers {
+			t.Run(tc.name, func(t *testing.T) {
+				app := &argocdapi.Application{ObjectMeta: v1.ObjectMeta{Annotations: map[string]string{
+					WriteBackMethodAnnotation:     "git",
+					PullRequestProviderAnnotation: tc.name,
+				}}}
+				result, err := getWriteBackConfigFromAnnotations(app)
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.NotNil(t, result.GitConfig)
+				require.NotNil(t, result.GitConfig.PullRequest)
+				switch tc.name {
+				case "github":
+					assert.IsType(t, tc.want, result.GitConfig.PullRequest.GitHub)
+				case "gitlab":
+					assert.IsType(t, tc.want, result.GitConfig.PullRequest.GitLab)
+				case "azuredevops":
+					assert.IsType(t, tc.want, result.GitConfig.PullRequest.AzureDevOps)
+				case "gitea":
+					assert.IsType(t, tc.want, result.GitConfig.PullRequest.Gitea)
+				}
+			})
+		}
+	})
+
+	t.Run("should reject unknown pull request provider", func(t *testing.T) {
+		app := &argocdapi.Application{ObjectMeta: v1.ObjectMeta{Annotations: map[string]string{
+			WriteBackMethodAnnotation:     "git",
+			PullRequestProviderAnnotation: "bitbucket",
+		}}}
+		_, err := getWriteBackConfigFromAnnotations(app)
+		require.ErrorContains(t, err, `unsupported pull request provider "bitbucket"`)
+	})
+
+	t.Run("should require a provider when pull request labels are set", func(t *testing.T) {
+		app := &argocdapi.Application{ObjectMeta: v1.ObjectMeta{Annotations: map[string]string{
+			PullRequestLabelsAnnotation: "image-update",
+		}}}
+		_, err := getWriteBackConfigFromAnnotations(app)
+		require.ErrorContains(t, err, PullRequestProviderAnnotation)
+	})
+
+	t.Run("should reject a pull request provider without a write-back method", func(t *testing.T) {
+		app := &argocdapi.Application{ObjectMeta: v1.ObjectMeta{Annotations: map[string]string{
+			PullRequestProviderAnnotation: "github",
+		}}}
+		_, err := getWriteBackConfigFromAnnotations(app)
+		require.ErrorContains(t, err, WriteBackMethodAnnotation)
+	})
+
+	t.Run("should reject a pull request provider with the argocd write-back method", func(t *testing.T) {
+		app := &argocdapi.Application{ObjectMeta: v1.ObjectMeta{Annotations: map[string]string{
+			WriteBackMethodAnnotation:     "argocd",
+			PullRequestProviderAnnotation: "github",
+		}}}
+		_, err := getWriteBackConfigFromAnnotations(app)
+		require.ErrorContains(t, err, WriteBackMethodAnnotation)
+	})
+
+	t.Run("should accept a pull request provider with git credentials in the write-back method", func(t *testing.T) {
+		app := &argocdapi.Application{ObjectMeta: v1.ObjectMeta{Annotations: map[string]string{
+			WriteBackMethodAnnotation:     "git:secret:argocd/git-creds",
+			PullRequestProviderAnnotation: "github",
+		}}}
+		result, err := getWriteBackConfigFromAnnotations(app)
+		require.NoError(t, err)
+		require.NotNil(t, result.GitConfig)
+		require.NotNil(t, result.GitConfig.PullRequest)
+		assert.NotNil(t, result.GitConfig.PullRequest.GitHub)
+	})
+
+	t.Run("should reject more pull request labels than the CRD allows", func(t *testing.T) {
+		labels := make([]string, maxPRLabels+1)
+		for i := range labels {
+			labels[i] = fmt.Sprintf("label-%d", i)
+		}
+		app := &argocdapi.Application{ObjectMeta: v1.ObjectMeta{Annotations: map[string]string{
+			WriteBackMethodAnnotation:     "git",
+			PullRequestProviderAnnotation: "github",
+			PullRequestLabelsAnnotation:   strings.Join(labels, ","),
+		}}}
+		_, err := getWriteBackConfigFromAnnotations(app)
+		require.ErrorContains(t, err, "must not contain more than 100 labels")
+	})
+
+	t.Run("should reject a pull request label longer than the CRD allows", func(t *testing.T) {
+		app := &argocdapi.Application{ObjectMeta: v1.ObjectMeta{Annotations: map[string]string{
+			WriteBackMethodAnnotation:     "git",
+			PullRequestProviderAnnotation: "github",
+			PullRequestLabelsAnnotation:   strings.Repeat("a", maxPRLabelLength+1),
+		}}}
+		_, err := getWriteBackConfigFromAnnotations(app)
+		require.ErrorContains(t, err, "exceeds the maximum length of 255 characters")
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	argocdapi "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 
@@ -201,11 +202,10 @@ func getManifestTargetsFromAnnotations(app *argocdapi.Application, alias string)
 }
 
 // getWriteBackConfigFromAnnotations extracts write-back configuration from an ArgoCD Application's
-// annotations. It reads the write-back method (argocd or git) and git-related settings
-// (repository, branch, write-back target) from the application's annotations. GitConfig is only
-// initialized if at least one git-related annotation is present. Returns a WriteBackConfig struct
-// with the parsed configuration, or nil if no annotations are found.
-func getWriteBackConfigFromAnnotations(app *argocdapi.Application) *iuapi.WriteBackConfig {
+// annotations. It reads the write-back method (argocd or git), Git settings (repository, branch,
+// and write-back target), and optional pull-request settings. Returns nil when no write-back
+// annotations are present, or an error when the annotations contain invalid configuration.
+func getWriteBackConfigFromAnnotations(app *argocdapi.Application) (*iuapi.WriteBackConfig, error) {
 	result := &iuapi.WriteBackConfig{}
 	hasAny := false
 
@@ -250,10 +250,63 @@ func getWriteBackConfigFromAnnotations(app *argocdapi.Application) *iuapi.WriteB
 		}
 	}
 
-	if !hasAny {
-		return nil
+	provider := strings.ToLower(strings.TrimSpace(app.Annotations[PullRequestProviderAnnotation]))
+	labels := strings.TrimSpace(app.Annotations[PullRequestLabelsAnnotation])
+	if provider != "" {
+		// Pull requests are only opened by the git write-back method. Without this
+		// check the pull request annotations would be silently dropped later, when
+		// the argocd write-back method returns before the pull request config is
+		// evaluated.
+		method := ""
+		if result.Method != nil {
+			method = strings.TrimSpace(*result.Method)
+		}
+		if method == "" || method == WriteBackMethodArgoCD {
+			return nil, fmt.Errorf("%s annotation requires %s to be %q or %q, got %q",
+				PullRequestProviderAnnotation, WriteBackMethodAnnotation, "git", "git:<creds>", method)
+		}
+
+		if result.GitConfig == nil {
+			result.GitConfig = &iuapi.GitConfig{}
+		}
+		pullRequest := &iuapi.PullRequest{}
+		switch provider {
+		case "github":
+			pullRequest.GitHub = &iuapi.PullRequestGitHub{}
+		case "gitlab":
+			pullRequest.GitLab = &iuapi.PullRequestGitLab{}
+		case "azuredevops":
+			pullRequest.AzureDevOps = &iuapi.PullRequestAzureDevOps{}
+		case "gitea":
+			pullRequest.Gitea = &iuapi.PullRequestGitea{}
+		default:
+			return nil, fmt.Errorf("unsupported pull request provider %q in %s annotation", provider, PullRequestProviderAnnotation)
+		}
+		if labels != "" {
+			// sanitizePRLabels owns normalization for both configuration styles,
+			// so the limits below are checked against the final label set.
+			pullRequest.Labels = sanitizePRLabels(strings.Split(labels, ","))
+			if len(pullRequest.Labels) > maxPRLabels {
+				return nil, fmt.Errorf("%s annotation must not contain more than %d labels, got %d",
+					PullRequestLabelsAnnotation, maxPRLabels, len(pullRequest.Labels))
+			}
+			for _, label := range pullRequest.Labels {
+				if utf8.RuneCountInString(label) > maxPRLabelLength {
+					return nil, fmt.Errorf("label %q in %s annotation exceeds the maximum length of %d characters",
+						label, PullRequestLabelsAnnotation, maxPRLabelLength)
+				}
+			}
+		}
+		result.GitConfig.PullRequest = pullRequest
+		hasAny = true
+	} else if labels != "" {
+		return nil, fmt.Errorf("%s annotation requires %s to select a pull request provider", PullRequestLabelsAnnotation, PullRequestProviderAnnotation)
 	}
-	return result
+
+	if !hasAny {
+		return nil, nil
+	}
+	return result, nil
 }
 
 // ImageUpdaterAnnotationPrefix is the base prefix for all argocd-image-updater annotations.
@@ -265,10 +318,12 @@ const ImageUpdaterAnnotation = ImageUpdaterAnnotationPrefix + "/image-list"
 
 // Application update configuration related annotations
 const (
-	WriteBackMethodAnnotation = ImageUpdaterAnnotationPrefix + "/write-back-method"
-	GitBranchAnnotation       = ImageUpdaterAnnotationPrefix + "/git-branch"
-	GitRepositoryAnnotation   = ImageUpdaterAnnotationPrefix + "/git-repository"
-	WriteBackTargetAnnotation = ImageUpdaterAnnotationPrefix + "/write-back-target"
+	WriteBackMethodAnnotation     = ImageUpdaterAnnotationPrefix + "/write-back-method"
+	GitBranchAnnotation           = ImageUpdaterAnnotationPrefix + "/git-branch"
+	GitRepositoryAnnotation       = ImageUpdaterAnnotationPrefix + "/git-repository"
+	WriteBackTargetAnnotation     = ImageUpdaterAnnotationPrefix + "/write-back-target"
+	PullRequestProviderAnnotation = ImageUpdaterAnnotationPrefix + "/pull-request-provider"
+	PullRequestLabelsAnnotation   = ImageUpdaterAnnotationPrefix + "/pull-request-labels"
 )
 
 // Helm related annotations

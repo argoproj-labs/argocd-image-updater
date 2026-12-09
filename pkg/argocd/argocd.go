@@ -464,7 +464,11 @@ func FilterApplicationsForUpdate(ctx context.Context, ctrlClient *ArgoCDK8sClien
 						continue
 					}
 
-					appRefWBC := getWriteBackConfigFromAnnotations(&app)
+					appRefWBC, err := getWriteBackConfigFromAnnotations(&app)
+					if err != nil {
+						appLogger.Warnf("Could not parse write-back annotations, skipping: %v", err)
+						continue
+					}
 					appWBCSettings, err = newWBCFromSettings(appCtx, &app, kubeClient, argocdDB, appRefWBC)
 					if err != nil {
 						appLogger.Warnf("Could not create write-back config, skipping: %v", err)
@@ -647,6 +651,14 @@ func countPullRequestProviders(pr *iuapi.PullRequest) int {
 	}
 	return count
 }
+
+// Limits for pull/merge request labels, mirroring the CEL validation on
+// PullRequest.Labels in the ImageUpdater CRD. They are enforced explicitly for
+// annotation-based configuration, which is not covered by CRD validation.
+const (
+	maxPRLabels      = 100
+	maxPRLabelLength = 255
+)
 
 // sanitizePRLabels trims whitespace and drops empty entries and duplicates from
 // the configured pull/merge request labels, preserving the configured order.
