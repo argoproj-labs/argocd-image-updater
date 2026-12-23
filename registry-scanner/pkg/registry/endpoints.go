@@ -94,6 +94,7 @@ type RegistryEndpoint struct {
 	Cache          cache.ImageTagCache
 	Limiter        ratelimit.Limiter
 	IsDefault      bool
+	inferred       bool
 	lock           sync.RWMutex
 	limit          int
 	rootCAs        *x509.CertPool
@@ -197,6 +198,19 @@ func inferRegistryEndpointFromPrefix(prefix string) *RegistryEndpoint {
 	return NewRegistryEndpoint(prefix, prefix, apiURL, "", "", false, TagListSortUnsorted, 20, 0)
 }
 
+// imageHasRegistryPrefix returns true if the full image name starts with the
+// given registry prefix, ending on a path segment boundary. This prevents a
+// prefix like "registry.example.com/project1" from matching an image in
+// "registry.example.com/project10", or "nexus.example" from matching
+// "nexus.example.internal".
+func imageHasRegistryPrefix(imgName, prefix string) bool {
+	if prefix == "" {
+		return true
+	}
+	prefix = strings.TrimSuffix(prefix, "/")
+	return imgName == prefix || strings.HasPrefix(imgName, prefix+"/")
+}
+
 // findRegistryEndpointByImage finds registry by prefix based on full image name
 func findRegistryEndpointByImage(ctx context.Context, img *image.ContainerImage) (ep *RegistryEndpoint) {
 	log := log.LoggerFromContext(ctx)
@@ -207,7 +221,7 @@ func findRegistryEndpointByImage(ctx context.Context, img *image.ContainerImage)
 	defer registryLock.RUnlock()
 
 	for _, registry := range registries {
-		matchRegistryPrefix := strings.HasPrefix(imgName, registry.RegistryPrefix)
+		matchRegistryPrefix := imageHasRegistryPrefix(imgName, registry.RegistryPrefix)
 		if (ep == nil && matchRegistryPrefix) || (matchRegistryPrefix && len(registry.RegistryPrefix) > len(ep.RegistryPrefix)) {
 			log.Debugf("Selected registry: '%s' (last selection in log - final)", registry.RegistryName)
 			ep = registry
@@ -235,6 +249,13 @@ func GetRegistryEndpoint(ctx context.Context, img *image.ContainerImage) (*Regis
 	registryLock.RUnlock()
 
 	if ok {
+		// An inferred endpoint for the bare host must not take precedence
+		// over a configured endpoint whose prefix matches the image.
+		if registry.inferred {
+			if ep := findRegistryEndpointByImage(ctx, img); ep != nil && !ep.inferred {
+				return ep, nil
+			}
+		}
 		return registry, nil
 	} else {
 		ep := findRegistryEndpointByImage(ctx, img)
@@ -245,6 +266,7 @@ func GetRegistryEndpoint(ctx context.Context, img *image.ContainerImage) (*Regis
 		var err error
 		ep = inferRegistryEndpointFromPrefix(prefix)
 		if ep != nil {
+			ep.inferred = true
 			err = AddRegistryEndpoint(ctx, ep)
 		} else {
 			err = fmt.Errorf("could not infer registry configuration from prefix %s", prefix)
@@ -325,6 +347,7 @@ func (ep *RegistryEndpoint) DeepCopy() *RegistryEndpoint {
 	newEp.CredsExpire = ep.CredsExpire
 	newEp.CredsUpdated = ep.CredsUpdated
 	newEp.IsDefault = ep.IsDefault
+	newEp.inferred = ep.inferred
 	newEp.limit = ep.limit
 	newEp.rootCAs = ep.rootCAs
 	ep.lock.RUnlock()
