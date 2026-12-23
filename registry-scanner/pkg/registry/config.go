@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/argoproj-labs/argocd-image-updater/registry-scanner/pkg/log"
@@ -28,6 +29,7 @@ type RegistryConfiguration struct {
 	CAFile      string        `yaml:"ca_file,omitempty"`
 	CAData      string        `yaml:"ca_data,omitempty"`
 	DefaultNS   string        `yaml:"defaultns,omitempty"`
+	PathPrefix  string        `yaml:"pathprefix,omitempty"`
 	Limit       int           `yaml:"limit,omitempty"`
 	IsDefault   bool          `yaml:"default,omitempty"`
 }
@@ -44,6 +46,7 @@ var (
 
 func newRegistryEndpointFromConfig(config RegistryConfiguration) (*RegistryEndpoint, error) {
 	endpoint := NewRegistryEndpoint(config.Prefix, config.Name, config.ApiURL, config.Credentials, config.DefaultNS, config.Insecure, TagListSortFromString(config.TagSortMode), config.Limit, config.CredsExpire)
+	endpoint.PathPrefix = strings.Trim(config.PathPrefix, "/")
 	endpoint.CAFile = config.CAFile
 	endpoint.CAData = config.CAData
 	if config.Insecure {
