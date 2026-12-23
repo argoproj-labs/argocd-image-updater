@@ -196,7 +196,6 @@ registries:
 - name: RedHat Quay
   api_url: https://quay.io
   prefix: quay.io
-  ca_file: /app/config/certs/quay-ca.pem
   credentials: env:REGISTRY_SECRET
 ```
 
@@ -225,15 +224,134 @@ data:
     - name: RedHat Quay
       api_url: https://quay.io
       prefix: quay.io
-      insecure: yes
       credentials: env:REGISTRY_SECRET
 
 ```
+
+For a registry that uses a private CA, see
+[Trusting a private registry's CA](#private-registry-ca) instead of disabling
+TLS verification.
 
 !!!note
     Argo CD Image Updater pod must be restarted for changes to the registries
     configuration to take effect. There are plans to change this behaviour so
     that changes will be reload automatically in a future release.
+
+### <a name="private-registry-ca"></a>Trusting a private registry's CA
+
+Keep TLS verification enabled when a registry uses a private CA. Mount the CA
+bundle and reference it with `ca_file` instead of setting `insecure: true`.
+Custom CAs are added to the system trust store for that registry's connection;
+you do not need to replace the container's system CA bundle or rebuild its image.
+
+The example below assumes the standard installation in the `argocd` namespace.
+Adjust the namespace, Deployment and container names for your installation.
+For Helm or GitOps-managed installations, persist the same volume and registry
+configuration in your chart values or manifests so reconciliation does not undo
+it.
+
+1. Obtain the PEM-encoded CA bundle from the registry administrator and save it
+   as `registry-ca.pem`. Include the CA certificates, not their private keys.
+   The registry's server certificate must still be valid for the hostname in
+   `api_url` and within its validity period.
+
+2. Create a ConfigMap in the **Image Updater pod's namespace**:
+
+    ```shell
+    kubectl -n argocd create configmap registry-ca \
+      --from-file=ca.crt=./registry-ca.pem \
+      --dry-run=client -o yaml | kubectl apply -f -
+    ```
+
+3. Save the following as `registry-ca-patch.yaml` and mount the bundle read-only:
+
+    ```yaml
+    spec:
+      template:
+        spec:
+          containers:
+            - name: argocd-image-updater-controller
+              volumeMounts:
+                - name: registry-ca
+                  mountPath: /app/config/certs
+                  readOnly: true
+          volumes:
+            - name: registry-ca
+              configMap:
+                name: registry-ca
+    ```
+
+    ```shell
+    kubectl -n argocd patch deployment argocd-image-updater-controller \
+      --type=strategic --patch-file registry-ca-patch.yaml
+    ```
+
+    An existing Secret containing the CA bundle can also be mounted here;
+    replace `configMap.name` with `secret.secretName` and use the mounted
+    certificate's filename in `ca_file`. Do not mount over `/etc/ssl/certs`,
+    which would hide the system certificates.
+
+4. Add the following entry to `registries.conf` in the
+   `argocd-image-updater-config` ConfigMap, preserving your other registry
+   entries. Replace the example hostname with your registry's hostname.
+
+    ```yaml
+    registries:
+      - name: Private Registry
+        prefix: registry.private.example.com
+        api_url: https://registry.private.example.com
+        insecure: false
+        ca_file: /app/config/certs/ca.crt
+    ```
+
+    TLS trust is separate from authentication. If the registry requires login,
+    add the appropriate [credentials](../basics/authentication.md#auth-registries)
+    to this entry as well.
+
+5. Restart Image Updater after changing the registry configuration or CA bundle.
+   Both are read at startup; updating a mounted ConfigMap alone does not reload
+   the running controller's trust configuration.
+
+    ```shell
+    kubectl -n argocd rollout restart deployment/argocd-image-updater-controller
+    kubectl -n argocd rollout status deployment/argocd-image-updater-controller
+    ```
+
+6. Test access from the pod, using an image that exists in your registry:
+
+    ```shell
+    kubectl -n argocd exec deployment/argocd-image-updater-controller \
+      -c argocd-image-updater-controller -- \
+      /manager test registry.private.example.com/team/app \
+      --registries-conf-path /app/config/registries.conf
+    ```
+
+    This command reads registry tags without changing Applications or workloads.
+    A successful check reports the available tags and the selected image, if
+    any. An `x509: certificate signed by unknown authority` error means the
+    certificate chain is not trusted; check the bundle and mounted path rather
+    than disabling verification. Hostname or expiry errors require correcting
+    the server certificate, not adding more trusted CAs.
+
+#### Reusing Argo CD's certificate ConfigMap
+
+The shipped installation manifests already mount `argocd-tls-certs-cm` at
+`/app/config/tls`. As an alternative to the separate volume above, add the PEM
+bundle to that ConfigMap in the Image Updater pod's namespace, preserving any
+existing entries. Use the hostname from `api_url` as the key, without the scheme
+or port (for example, `registry.private.example.com`). With `ca_file` omitted,
+Image Updater discovers `/app/config/tls/registry.private.example.com`
+automatically. The registry still needs its own entry in `registries.conf`, as in
+step 4 above but without `ca_file`: discovery runs when Image Updater builds an
+endpoint from that entry, not for an endpoint it infers from an image name, so
+without the entry TLS verification still fails. Keep `insecure: false` and
+restart the controller after changes.
+
+For Helm or customized installations, check that the ConfigMap is actually
+mounted at `/app/config/tls`; a ConfigMap in another namespace is not accessible
+through a pod volume. This registry trust bundle is not the webhook server's
+`argocd-image-updater-tls` Secret, which holds the webhook's serving certificate
+and private key.
 
 ### <a name="default-registry"></a>Configuring a default registry
 
