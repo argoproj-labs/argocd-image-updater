@@ -196,7 +196,6 @@ registries:
 - name: RedHat Quay
   api_url: https://quay.io
   prefix: quay.io
-  ca_file: /app/config/certs/quay-ca.pem
   credentials: env:REGISTRY_SECRET
 ```
 
