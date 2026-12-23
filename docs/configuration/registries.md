@@ -225,10 +225,13 @@ data:
     - name: RedHat Quay
       api_url: https://quay.io
       prefix: quay.io
-      ca_file: /app/config/certs/quay-ca.pem
       credentials: env:REGISTRY_SECRET
 
 ```
+
+For a registry that uses a private CA, see
+[Trusting a private registry's CA](#private-registry-ca) instead of disabling
+TLS verification.
 
 !!!note
     Argo CD Image Updater pod must be restarted for changes to the registries
@@ -339,7 +342,11 @@ bundle to that ConfigMap in the Image Updater pod's namespace, preserving any
 existing entries. Use the hostname from `api_url` as the key, without the scheme
 or port (for example, `registry.private.example.com`). With `ca_file` omitted,
 Image Updater discovers `/app/config/tls/registry.private.example.com`
-automatically. Keep `insecure: false` and restart the controller after changes.
+automatically. The registry still needs its own entry in `registries.conf`, as in
+step 4 above but without `ca_file`: discovery runs when Image Updater builds an
+endpoint from that entry, not for an endpoint it infers from an image name, so
+without the entry TLS verification still fails. Keep `insecure: false` and
+restart the controller after changes.
 
 For Helm or customized installations, check that the ConfigMap is actually
 mounted at `/app/config/tls`; a ConfigMap in another namespace is not accessible
