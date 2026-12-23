@@ -169,6 +169,12 @@ func Test_GetEndpointByImagePrefix(t *testing.T) {
 		assert.NotEqual(t, "Project 1", ep.RegistryName)
 		assert.Equal(t, "registry.example.com", ep.RegistryPrefix)
 	})
+	t.Run("Inferred host endpoint does not shadow configured prefix", func(t *testing.T) {
+		ep, err := GetRegistryEndpoint(context.Background(), &image.ContainerImage{RegistryURL: "registry.example.com", ImageName: "project1/app"})
+		require.NoError(t, err)
+		require.NotNil(t, ep)
+		assert.Equal(t, "Project 1", ep.RegistryName)
+	})
 	t.Run("Do not match partial host name", func(t *testing.T) {
 		ep, err := GetRegistryEndpoint(context.Background(), &image.ContainerImage{RegistryURL: "nexus.example.internal", ImageName: "app"})
 		require.NoError(t, err)

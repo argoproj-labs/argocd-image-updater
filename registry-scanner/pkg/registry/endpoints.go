@@ -94,6 +94,7 @@ type RegistryEndpoint struct {
 	Cache          cache.ImageTagCache
 	Limiter        ratelimit.Limiter
 	IsDefault      bool
+	inferred       bool
 	lock           sync.RWMutex
 	limit          int
 	rootCAs        *x509.CertPool
@@ -248,6 +249,13 @@ func GetRegistryEndpoint(ctx context.Context, img *image.ContainerImage) (*Regis
 	registryLock.RUnlock()
 
 	if ok {
+		// An inferred endpoint for the bare host must not take precedence
+		// over a configured endpoint whose prefix matches the image.
+		if registry.inferred {
+			if ep := findRegistryEndpointByImage(ctx, img); ep != nil && !ep.inferred {
+				return ep, nil
+			}
+		}
 		return registry, nil
 	} else {
 		ep := findRegistryEndpointByImage(ctx, img)
@@ -258,6 +266,7 @@ func GetRegistryEndpoint(ctx context.Context, img *image.ContainerImage) (*Regis
 		var err error
 		ep = inferRegistryEndpointFromPrefix(prefix)
 		if ep != nil {
+			ep.inferred = true
 			err = AddRegistryEndpoint(ctx, ep)
 		} else {
 			err = fmt.Errorf("could not infer registry configuration from prefix %s", prefix)
@@ -338,6 +347,7 @@ func (ep *RegistryEndpoint) DeepCopy() *RegistryEndpoint {
 	newEp.CredsExpire = ep.CredsExpire
 	newEp.CredsUpdated = ep.CredsUpdated
 	newEp.IsDefault = ep.IsDefault
+	newEp.inferred = ep.inferred
 	newEp.limit = ep.limit
 	newEp.rootCAs = ep.rootCAs
 	ep.lock.RUnlock()
