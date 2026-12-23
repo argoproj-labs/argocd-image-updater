@@ -197,6 +197,19 @@ func inferRegistryEndpointFromPrefix(prefix string) *RegistryEndpoint {
 	return NewRegistryEndpoint(prefix, prefix, apiURL, "", "", false, TagListSortUnsorted, 20, 0)
 }
 
+// imageHasRegistryPrefix returns true if the full image name starts with the
+// given registry prefix, ending on a path segment boundary. This prevents a
+// prefix like "registry.example.com/project1" from matching an image in
+// "registry.example.com/project10", or "nexus.example" from matching
+// "nexus.example.internal".
+func imageHasRegistryPrefix(imgName, prefix string) bool {
+	if prefix == "" {
+		return true
+	}
+	prefix = strings.TrimSuffix(prefix, "/")
+	return imgName == prefix || strings.HasPrefix(imgName, prefix+"/")
+}
+
 // findRegistryEndpointByImage finds registry by prefix based on full image name
 func findRegistryEndpointByImage(ctx context.Context, img *image.ContainerImage) (ep *RegistryEndpoint) {
 	log := log.LoggerFromContext(ctx)
@@ -207,7 +220,7 @@ func findRegistryEndpointByImage(ctx context.Context, img *image.ContainerImage)
 	defer registryLock.RUnlock()
 
 	for _, registry := range registries {
-		matchRegistryPrefix := strings.HasPrefix(imgName, registry.RegistryPrefix)
+		matchRegistryPrefix := imageHasRegistryPrefix(imgName, registry.RegistryPrefix)
 		if (ep == nil && matchRegistryPrefix) || (matchRegistryPrefix && len(registry.RegistryPrefix) > len(ep.RegistryPrefix)) {
 			log.Debugf("Selected registry: '%s' (last selection in log - final)", registry.RegistryName)
 			ep = registry

@@ -149,6 +149,35 @@ func Test_GetEndpoints(t *testing.T) {
 	})
 }
 
+func Test_GetEndpointByImagePrefix(t *testing.T) {
+	RestoreDefaultRegistryConfiguration(context.Background())
+	defer RestoreDefaultRegistryConfiguration(context.Background())
+
+	require.NoError(t, AddRegistryEndpoint(context.Background(), NewRegistryEndpoint("registry.example.com/project1", "Project 1", "https://registry.example.com", "", "", false, TagListSortUnsorted, 5, 0)))
+	require.NoError(t, AddRegistryEndpoint(context.Background(), NewRegistryEndpoint("nexus.example", "Nexus", "https://nexus.example", "", "", false, TagListSortUnsorted, 5, 0)))
+
+	t.Run("Match on path segment boundary", func(t *testing.T) {
+		ep, err := GetRegistryEndpoint(context.Background(), &image.ContainerImage{RegistryURL: "registry.example.com", ImageName: "project1/app"})
+		require.NoError(t, err)
+		require.NotNil(t, ep)
+		assert.Equal(t, "Project 1", ep.RegistryName)
+	})
+	t.Run("Do not match partial path segment", func(t *testing.T) {
+		ep, err := GetRegistryEndpoint(context.Background(), &image.ContainerImage{RegistryURL: "registry.example.com", ImageName: "project10/app"})
+		require.NoError(t, err)
+		require.NotNil(t, ep)
+		assert.NotEqual(t, "Project 1", ep.RegistryName)
+		assert.Equal(t, "registry.example.com", ep.RegistryPrefix)
+	})
+	t.Run("Do not match partial host name", func(t *testing.T) {
+		ep, err := GetRegistryEndpoint(context.Background(), &image.ContainerImage{RegistryURL: "nexus.example.internal", ImageName: "app"})
+		require.NoError(t, err)
+		require.NotNil(t, ep)
+		assert.Equal(t, "nexus.example.internal", ep.RegistryPrefix)
+		assert.Equal(t, "https://nexus.example.internal", ep.RegistryAPI)
+	})
+}
+
 func Test_AddEndpoint(t *testing.T) {
 	RestoreDefaultRegistryConfiguration(context.Background())
 
