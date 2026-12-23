@@ -114,6 +114,13 @@ properties are optional, unless otherwise stated:
 
     Example value: `library`
 
+  * `pathprefix` - A path to put in front of every image name when querying this
+    registry. See [Configuring a path prefix](#path-prefix).
+
+    Default value: _none_
+
+    Example value: `ghcr_proxy`
+
   * `default` - If set to true, use this registry as the default registry.
    
     Default value: `false`
@@ -294,6 +301,36 @@ registries:
   prefix: docker.io
   defaultns: library
 ```
+
+### <a name="path-prefix"></a>Configuring a path prefix for a registry proxy cache
+
+A registry that acts as a proxy cache for other registries can keep the images
+of each of them below its own path. In Harbor, for example, that path is the
+name of the proxy cache project. If your cluster nodes pull through such a
+registry using a mirror configuration, your manifests still have the original
+image names, e.g. `ghcr.io/org/repo`, while the proxy cache knows the image as
+`ghcr_proxy/org/repo`.
+
+Set the `pathprefix` property to have Image Updater query the proxy cache for
+these images. The prefix is put in front of every image name. If the registry
+also has a `defaultns`, the default namespace is added first:
+
+```yaml
+registries:
+- name: GitHub Container Registry through Harbor
+  prefix: ghcr.io
+  api_url: https://harbor.example.com
+  pathprefix: ghcr_proxy        # org/repo -> ghcr_proxy/org/repo
+- name: Docker Hub through Harbor
+  prefix: docker.io
+  api_url: https://harbor.example.com
+  defaultns: library
+  pathprefix: docker_hub_proxy  # nginx -> docker_hub_proxy/library/nginx
+  default: true
+```
+
+The prefix is only used to query the registry. The image names in your
+applications stay as they are.
 
 ### <a name="rate-limit"></a>Configuring a request rate limit for your registry
 

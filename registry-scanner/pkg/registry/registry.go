@@ -43,12 +43,17 @@ func (ep *RegistryEndpoint) GetTags(ctx context.Context, img *image.ContainerIma
 
 	// Some registries have a default namespace that is used when the image name
 	// doesn't specify one. For example at Docker Hub, this is 'library'.
-	var nameInRegistry string
+	nameInRegistry := img.ImageName
 	if len := len(strings.Split(img.ImageName, "/")); len == 1 && ep.DefaultNS != "" {
-		nameInRegistry = ep.DefaultNS + "/" + img.ImageName
+		nameInRegistry = ep.DefaultNS + "/" + nameInRegistry
+	}
+	// A registry that proxies another one can keep its images below a fixed
+	// path. For example at Harbor, this is the name of the proxy cache project.
+	if ep.PathPrefix != "" {
+		nameInRegistry = ep.PathPrefix + "/" + nameInRegistry
+	}
+	if nameInRegistry != img.ImageName {
 		logCtx.Debugf("Using canonical image name '%s' for image '%s'", nameInRegistry, img.ImageName)
-	} else {
-		nameInRegistry = img.ImageName
 	}
 	err = regClient.NewRepository(ctx, nameInRegistry)
 	if err != nil {

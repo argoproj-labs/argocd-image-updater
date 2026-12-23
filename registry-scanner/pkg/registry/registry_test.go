@@ -284,6 +284,48 @@ func Test_GetTags(t *testing.T) {
 	})
 }
 
+func Test_GetTags_NameInRegistry(t *testing.T) {
+	const registriesConf = `
+registries:
+- name: Example
+  prefix: example.com
+  api_url: https://example.com
+`
+	tests := []struct {
+		name     string
+		settings string
+		image    string
+		expected string
+	}{
+		{"no settings", "", "example.com/org/repo:1.0.0", "org/repo"},
+		{"default namespace is used for a single segment", "  defaultns: library", "example.com/nginx:1.0.0", "library/nginx"},
+		{"default namespace is not used for a nested path", "  defaultns: library", "example.com/org/repo:1.0.0", "org/repo"},
+		{"path prefix is used for a nested path", "  pathprefix: ghcr_proxy", "example.com/org/repo:1.0.0", "ghcr_proxy/org/repo"},
+		{"path prefix is used for a single segment", "  pathprefix: ghcr_proxy", "example.com/nginx:1.0.0", "ghcr_proxy/nginx"},
+		{"path prefix goes before the default namespace", "  defaultns: library\n  pathprefix: hub_proxy", "example.com/nginx:1.0.0", "hub_proxy/library/nginx"},
+		{"path prefix can have several segments", "  pathprefix: proxies/ghcr", "example.com/org/repo:1.0.0", "proxies/ghcr/org/repo"},
+		{"slashes around the path prefix are ignored", "  pathprefix: /ghcr_proxy/", "example.com/org/repo:1.0.0", "ghcr_proxy/org/repo"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			registryList, err := ParseRegistryConfiguration(registriesConf + tt.settings)
+			require.NoError(t, err)
+			require.Len(t, registryList.Items, 1)
+			ep, err := newRegistryEndpointFromConfig(registryList.Items[0])
+			require.NoError(t, err)
+
+			regClient := mocks.RegistryClient{}
+			regClient.On("NewRepository", mock.Anything, tt.expected).Return(nil)
+			regClient.On("Tags", mock.Anything).Return([]string{"1.0.0"}, nil)
+
+			vc := &image.VersionConstraint{Strategy: image.StrategySemVer, Options: options.NewManifestOptions()}
+			_, err = ep.DeepCopy().GetTags(context.Background(), image.NewFromIdentifier(tt.image), &regClient, vc, true)
+			require.NoError(t, err)
+			regClient.AssertExpectations(t)
+		})
+	}
+}
+
 func Test_ExpireCredentials(t *testing.T) {
 	epYAML := `
 registries:

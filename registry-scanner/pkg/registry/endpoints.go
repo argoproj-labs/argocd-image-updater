@@ -88,6 +88,7 @@ type RegistryEndpoint struct {
 	CAFile         string
 	CAData         string
 	DefaultNS      string
+	PathPrefix     string
 	CredsExpire    time.Duration
 	CredsUpdated   time.Time
 	TagListSort    TagListSort
@@ -321,6 +322,7 @@ func (ep *RegistryEndpoint) DeepCopy() *RegistryEndpoint {
 	newEp.CAFile = ep.CAFile
 	newEp.CAData = ep.CAData
 	newEp.DefaultNS = ep.DefaultNS
+	newEp.PathPrefix = ep.PathPrefix
 	newEp.Limiter = ep.Limiter
 	newEp.CredsExpire = ep.CredsExpire
 	newEp.CredsUpdated = ep.CredsUpdated
