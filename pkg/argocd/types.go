@@ -179,18 +179,22 @@ type ChangeEntry struct {
 	NewTag *tag.ImageTag
 }
 
+// repositoryLocks holds one *sync.Mutex per write-back repository for the
+// whole process. Every reconcile and every webhook event creates its own
+// SyncIterationState. A lock kept on that state does not stop two of them
+// from pushing to the same branch at the same time.
+var repositoryLocks sync.Map
+
 // SyncIterationState holds shared state of a running update operation
 type SyncIterationState struct {
-	lock            sync.Mutex
-	repositoryLocks map[string]*sync.Mutex
-	prCreated       map[string]bool
+	lock      sync.Mutex
+	prCreated map[string]bool
 }
 
 // NewSyncIterationState returns a new instance of SyncIterationState
 func NewSyncIterationState() *SyncIterationState {
 	return &SyncIterationState{
-		repositoryLocks: make(map[string]*sync.Mutex),
-		prCreated:       make(map[string]bool),
+		prCreated: make(map[string]bool),
 	}
 }
 
@@ -215,18 +219,13 @@ func (state *SyncIterationState) ReleasePRReservation(targetKey string) {
 	delete(state.prCreated, targetKey)
 }
 
-// GetRepositoryLock returns the lock for a specified repository
+// GetRepositoryLock returns the lock for a specified repository. The lock is
+// shared by every SyncIterationState in the process, so concurrent update
+// cycles and webhook events serialize their git write-back to the same
+// repository.
 func (state *SyncIterationState) GetRepositoryLock(repository string) *sync.Mutex {
-	state.lock.Lock()
-	defer state.lock.Unlock()
-
-	lock, exists := state.repositoryLocks[repository]
-	if !exists {
-		lock = &sync.Mutex{}
-		state.repositoryLocks[repository] = lock
-	}
-
-	return lock
+	lock, _ := repositoryLocks.LoadOrStore(repository, &sync.Mutex{})
+	return lock.(*sync.Mutex)
 }
 
 // ApplicationImages holds an Argo CD application, its write-back config, and a list of its images

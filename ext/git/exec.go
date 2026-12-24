@@ -128,7 +128,12 @@ func RunCommandExt(ctx context.Context, cmd *exec.Cmd, opts executil.CmdOpts) (s
 			case <-fatalTimeoutCh:
 				// upgrades to SIGKILL if cmd does not respect SIGTERM
 				_ = cmd.Process.Signal(fatalTimeoutBehaviour)
-				// now original cmd should exit immediately after SIGKILL
+				// A child such as git-remote-https can outlive git and keep the
+				// output pipes open. cmd.Wait returns only after every pipe
+				// holder exits, so kill the whole process group as well.
+				// Without this, the caller keeps the repository write-back
+				// lock until that child exits.
+				killProcessGroup(cmd)
 				<-done
 				// return error with a marker indicating that cmd exited only after fatal SIGKILL
 				output := stdout.String()

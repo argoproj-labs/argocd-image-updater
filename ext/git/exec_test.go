@@ -193,6 +193,29 @@ func TestRunCommandExt_FatalTimeout(t *testing.T) {
 	assert.Contains(t, err.Error(), "fatal timeout after 300ms")
 }
 
+// TestRunCommandExt_FatalTimeoutWithLingeringChild tests that the fatal
+// timeout ends the call while a child process still holds the output pipes.
+// git leaves such a child, git-remote-https, when it stalls on the network.
+func TestRunCommandExt_FatalTimeoutWithLingeringChild(t *testing.T) {
+	ctx, _ := newTestContext(t)
+	cmd := exec.CommandContext(ctx, "sh", "-c", "sleep 30 & wait")
+	setSysProcAttr(cmd)
+	t.Cleanup(func() { killProcessGroup(cmd) })
+
+	start := time.Now()
+	_, err := RunCommandExt(ctx, cmd, executil.CmdOpts{
+		Timeout:      200 * time.Millisecond,
+		FatalTimeout: 100 * time.Millisecond,
+		TimeoutBehavior: executil.TimeoutBehavior{
+			Signal:     syscall.SIGTERM,
+			ShouldWait: true,
+		},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "fatal timeout after 300ms")
+	assert.Less(t, time.Since(start), 10*time.Second, "cmd.Wait must not wait for the lingering child")
+}
+
 // --- RunWithExecRunOpts tests --------------------------------------------
 
 func TestRunWithExecRunOpts_Success(t *testing.T) {

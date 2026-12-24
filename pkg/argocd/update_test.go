@@ -7125,24 +7125,28 @@ func mockGit(t *testing.T) (gitMock *gitmock.Client, dir string, cleanup func())
 }
 
 func Test_GetRepositoryLock(t *testing.T) {
+	// The locks are process-wide, so use repository names no other test uses.
+	repo1 := "https://example.com/" + t.Name() + "/repo1.git"
+	repo2 := "https://example.com/" + t.Name() + "/repo2.git"
 	state := NewSyncIterationState()
 
-	// Test case 1: Get lock for a repository that doesn't exist in the state
-	repo1 := "repo1"
 	lock1 := state.GetRepositoryLock(repo1)
 	require.NotNil(t, lock1)
-	require.Equal(t, lock1, state.repositoryLocks[repo1])
+	require.Same(t, lock1, state.GetRepositoryLock(repo1))
+	require.NotSame(t, lock1, state.GetRepositoryLock(repo2))
 
-	// Test case 2: Get lock for the same repository again, should return the same lock
-	lock2 := state.GetRepositoryLock(repo1)
-	require.Equal(t, lock1, lock2)
+	// Every reconcile and every webhook event creates its own state. The lock
+	// must still serialize write-back to one repository across those states.
+	other := NewSyncIterationState()
+	require.Same(t, lock1, other.GetRepositoryLock(repo1))
 
-	// Test case 3: Get lock for a different repository, should return a different lock
-	repo2 := "repo2"
-	lock3 := state.GetRepositoryLock(repo2)
-	require.NotNil(t, lock3)
-	require.NotNil(t, state.repositoryLocks[repo2])
-	require.Equal(t, lock3, state.repositoryLocks[repo2])
+	lock1.Lock()
+	defer lock1.Unlock()
+	require.False(t, other.GetRepositoryLock(repo1).TryLock(), "another state must wait for the same repository")
+
+	lock2 := other.GetRepositoryLock(repo2)
+	require.True(t, lock2.TryLock(), "a different repository must not wait")
+	lock2.Unlock()
 }
 
 func Test_mergeKustomizeOverride(t *testing.T) {
