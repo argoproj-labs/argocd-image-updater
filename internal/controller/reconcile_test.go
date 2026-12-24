@@ -2,11 +2,16 @@ package controller
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	argocdapi "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
+	"github.com/argoproj/argo-cd/v3/util/db"
+	"github.com/argoproj/argo-cd/v3/util/settings"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -28,6 +33,8 @@ import (
 	"github.com/argoproj-labs/argocd-image-updater/pkg/kube"
 	"github.com/argoproj-labs/argocd-image-updater/pkg/metrics"
 	regokube "github.com/argoproj-labs/argocd-image-updater/registry-scanner/pkg/kube"
+	iufake "github.com/argoproj-labs/argocd-image-updater/test/fake"
+	"github.com/argoproj-labs/argocd-image-updater/test/fixture"
 )
 
 // Assisted-by: Claude AI
@@ -2528,6 +2535,166 @@ func TestImageUpdaterReconciler_RunImageUpdater(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestImageUpdaterReconciler_RunImageUpdater_BatchCommit exercises the
+// EnableBatchCommit two-phase path end to end through the real RunImageUpdater
+// orchestration: two applications in two different git repos are polled in
+// parallel, then their PendingWrites are grouped by BatchKey and committed in
+// Phase 2. batch-app-a's repo has credentials configured and gets a real
+// clone/commit/push against a local git repo; batch-app-b's repo has no
+// credentials configured, so its batch fails at the very first step of
+// BatchCommitChangesGit (before any git operation is attempted). This proves
+// batching correctly isolates one repo group's failure from another's success.
+func TestImageUpdaterReconciler_RunImageUpdater_BatchCommit(t *testing.T) {
+	s := scheme.Scheme
+	require.NoError(t, argocdimageupdaterv1alpha1.AddToScheme(s))
+	require.NoError(t, argocdapi.AddToScheme(s))
+	ctx := context.Background()
+	metrics.InitMetrics()
+
+	repoADir := t.TempDir()
+	seedGitRepoForBatchTest(t, repoADir)
+	repoAURL := "file://" + repoADir
+
+	// batch-app-b's repo is never actually reached: its batch fails at the
+	// credentials lookup stage (no matching repo-creds secret below), before
+	// any git operation is attempted, so an unreachable URL is fine here.
+	repoBURL := "https://unconfigured.example.invalid/repo-b.git"
+
+	repoCredsSecret := fixture.NewSecret("argocd", "repo-a-creds", map[string][]byte{
+		"type":     []byte("git"),
+		"url":      []byte(repoAURL),
+		"username": []byte("batch-test-user"),
+		"password": []byte("batch-test-pass"),
+	})
+	repoCredsSecret.Labels = map[string]string{"argocd.argoproj.io/secret-type": "repository"}
+	fixture.AddPartOfArgoCDLabel(repoCredsSecret)
+
+	clientset := iufake.NewFakeClientsetWithResources(repoCredsSecret)
+	settingsMgr := settings.NewSettingsManager(ctx, clientset, "argocd")
+	argocdDB := db.NewDB("argocd", settingsMgr, clientset)
+
+	branch := "main"
+	method := "git"
+	cr := &argocdimageupdaterv1alpha1.ImageUpdater{
+		ObjectMeta: metav1.ObjectMeta{Name: "batch-cr", Namespace: "argocd"},
+		Spec: argocdimageupdaterv1alpha1.ImageUpdaterSpec{
+			ApplicationRefs: []argocdimageupdaterv1alpha1.ApplicationRef{
+				{
+					NamePattern: "batch-app-*",
+					Images: []argocdimageupdaterv1alpha1.ImageConfig{
+						{Alias: "nginx", ImageName: "nginx"},
+					},
+					WriteBackConfig: &argocdimageupdaterv1alpha1.WriteBackConfig{
+						Method: &method,
+						GitConfig: &argocdimageupdaterv1alpha1.GitConfig{
+							Branch: &branch,
+						},
+					},
+				},
+			},
+		},
+	}
+
+	appA := &argocdapi.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "batch-app-a", Namespace: "argocd"},
+		Spec: argocdapi.ApplicationSpec{
+			Source: &argocdapi.ApplicationSource{
+				RepoURL:   repoAURL,
+				Kustomize: &argocdapi.ApplicationSourceKustomize{},
+				Path:      "some/path",
+			},
+		},
+		Status: argocdapi.ApplicationStatus{
+			Summary:    argocdapi.ApplicationSummary{Images: []string{"nginx:1.21.0"}},
+			SourceType: argocdapi.ApplicationSourceTypeKustomize,
+		},
+	}
+	appB := &argocdapi.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "batch-app-b", Namespace: "argocd"},
+		Spec: argocdapi.ApplicationSpec{
+			Source: &argocdapi.ApplicationSource{
+				RepoURL:   repoBURL,
+				Kustomize: &argocdapi.ApplicationSourceKustomize{},
+				Path:      "some/path",
+			},
+		},
+		Status: argocdapi.ApplicationStatus{
+			Summary:    argocdapi.ApplicationSummary{Images: []string{"nginx:1.21.0"}},
+			SourceType: argocdapi.ApplicationSourceTypeKustomize,
+		},
+	}
+
+	fakeClient := clifake.NewClientBuilder().WithScheme(s).
+		WithStatusSubresource(&argocdimageupdaterv1alpha1.ImageUpdater{}).
+		WithObjects(appA, appB).Build()
+
+	reconciler := &ImageUpdaterReconciler{
+		Client: fakeClient,
+		Scheme: s,
+		Config: &ImageUpdaterConfig{
+			CheckInterval:     30 * time.Second,
+			MaxConcurrentApps: 2,
+			DryRun:            false,
+			EnableBatchCommit: true,
+			EnableCRMetrics:   true,
+			ArgocdDB:          argocdDB,
+			GitCommitUser:     "batch-test",
+			GitCommitMail:     "batch-test@example.com",
+			KubeClient: &kube.ImageUpdaterKubernetesClient{
+				KubeClient: regokube.NewKubernetesClient(ctx, clientset, "argocd"),
+			},
+		},
+	}
+
+	result, err := reconciler.RunImageUpdater(ctx, cr, false, nil)
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, result.ApplicationsMatched)
+	assert.Equal(t, 2, result.NumApplicationsProcessed)
+	assert.Equal(t, 1, result.NumErrors, "only batch-app-b's group (unconfigured creds) should fail")
+	assert.Equal(t, 1, result.NumImagesUpdated, "batch-app-b's tentative update must be undone when its batch commit fails")
+
+	// The per-CR metrics must reflect the outcome of the git writes, not of the
+	// polling phase: one update pushed, one failed.
+	iucm := metrics.ImageUpdaterCR()
+	assert.Equal(t, 1.0, testutil.ToFloat64(iucm.ImagesUpdatedTotal.WithLabelValues(cr.Name, cr.Namespace)))
+	assert.Equal(t, 1.0, testutil.ToFloat64(iucm.ImagesUpdatedErrorsTotal.WithLabelValues(cr.Name, cr.Namespace)),
+		"a failed batch commit must be counted in the errors metric")
+
+	// The strongest possible check: batch-app-a's update must have actually been
+	// pushed to the real git repo via the batched path, independent of
+	// batch-app-b's failure in a different BatchKey group.
+	verifyDir := t.TempDir()
+	require.NoError(t, runCmdForBatchTest(verifyDir, "git", "clone", repoAURL, "."))
+	require.NoError(t, runCmdForBatchTest(verifyDir, "git", "checkout", branch))
+	targetFile := filepath.Join(verifyDir, "some", "path", ".argocd-source-batch-app-a.yaml")
+	content, err := os.ReadFile(targetFile)
+	require.NoError(t, err, "batch commit for batch-app-a should have pushed the override file to repo A")
+	assert.Contains(t, string(content), "nginx")
+}
+
+func seedGitRepoForBatchTest(t *testing.T, dir string) {
+	t.Helper()
+	require.NoError(t, runCmdForBatchTest(dir, "git", "init", "-b", "main"))
+	// Allow BatchCommitChangesGit to push directly into this repo's checked-out
+	// branch (it plays the role of a bare remote here, but is a plain working
+	// copy for convenience when seeding the initial commit below).
+	require.NoError(t, runCmdForBatchTest(dir, "git", "config", "receive.denyCurrentBranch", "updateInstead"))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "README"), []byte("seed"), 0644))
+	require.NoError(t, runCmdForBatchTest(dir, "git", "add", "README"))
+	require.NoError(t, runCmdForBatchTest(dir, "git",
+		"-c", "user.email=seed@example.com", "-c", "user.name=seed",
+		"commit", "-m", "seed"))
+}
+
+func runCmdForBatchTest(workingDir string, name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = workingDir
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
 }
 
 // Assisted-by: Gemini AI
