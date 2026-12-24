@@ -79,16 +79,7 @@ func RunCommandExt(ctx context.Context, cmd *exec.Cmd, opts executil.CmdOpts) (s
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	start := time.Now()
-	err = cmd.Start()
-	if err != nil {
-		return "", err
-	}
-
-	done := make(chan error)
-	go func() { done <- cmd.Wait() }()
-
-	// Start timers for timeout
+	// Resolve the timeouts before Start, because WaitDelay must be set first.
 	timeout := executil.DefaultCmdOpts.Timeout
 	fatalTimeout := executil.DefaultCmdOpts.FatalTimeout
 
@@ -99,6 +90,23 @@ func RunCommandExt(ctx context.Context, cmd *exec.Cmd, opts executil.CmdOpts) (s
 	if opts.FatalTimeout != time.Duration(0) {
 		fatalTimeout = opts.FatalTimeout
 	}
+
+	// A child that outlives the command, such as git-remote-https after git
+	// is signalled, keeps the output pipes open. cmd.Wait then blocks until
+	// that child exits, and the caller keeps every lock it holds, including
+	// the repository write-back lock. Close the pipes after fatalTimeout.
+	if cmd.WaitDelay == 0 {
+		cmd.WaitDelay = fatalTimeout
+	}
+
+	start := time.Now()
+	err = cmd.Start()
+	if err != nil {
+		return "", err
+	}
+
+	done := make(chan error)
+	go func() { done <- cmd.Wait() }()
 
 	var timoutCh <-chan time.Time
 	if timeout != 0 {
