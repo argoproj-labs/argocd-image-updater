@@ -52,18 +52,10 @@ func RunWithExecRunOpts(ctx context.Context, cmd *exec.Cmd, opts executil.ExecRu
 }
 
 // RunCommandExt is a context-aware replacement for executil.RunCommandExt
-// (vendor/github.com/argoproj/argo-cd/v3/util/exec/exec.go). It differs from
-// the original in two ways.
-//
-// It accepts ctx and derives the logger from it via log.LoggerFromContext, so
-// every command log line inherits the reconcile fields (application,
-// controller, namespace, etc.) from the caller.
-//
-// It also bounds the wait for the output pipes. If cmd.WaitDelay is zero, it
-// is set to the fatal timeout. When a descendant keeps a pipe open past that
-// delay, RunCommandExt returns an error with the exec.ErrWaitDelay message.
-// It does so even when the command exited with status 0, and the output can
-// be incomplete. A bounded wait matters more than a correct status here.
+// (vendor/github.com/argoproj/argo-cd/v3/util/exec/exec.go). The only
+// difference from the original is that it accepts ctx and derives the logger
+// from it via log.LoggerFromContext, so every command log line inherits the
+// reconcile fields (application, controller, namespace, etc.) from the caller.
 func RunCommandExt(ctx context.Context, cmd *exec.Cmd, opts executil.CmdOpts) (string, error) {
 	baseLogger := log.LoggerFromContext(ctx)
 
@@ -87,7 +79,16 @@ func RunCommandExt(ctx context.Context, cmd *exec.Cmd, opts executil.CmdOpts) (s
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	// Resolve the timeouts before Start, because WaitDelay must be set first.
+	start := time.Now()
+	err = cmd.Start()
+	if err != nil {
+		return "", err
+	}
+
+	done := make(chan error)
+	go func() { done <- cmd.Wait() }()
+
+	// Start timers for timeout
 	timeout := executil.DefaultCmdOpts.Timeout
 	fatalTimeout := executil.DefaultCmdOpts.FatalTimeout
 
@@ -98,23 +99,6 @@ func RunCommandExt(ctx context.Context, cmd *exec.Cmd, opts executil.CmdOpts) (s
 	if opts.FatalTimeout != time.Duration(0) {
 		fatalTimeout = opts.FatalTimeout
 	}
-
-	// A child that outlives the command, such as git-remote-https after git
-	// is signalled, keeps the output pipes open. cmd.Wait then blocks until
-	// that child exits, and the caller keeps every lock it holds, including
-	// the repository write-back lock. Close the pipes after fatalTimeout.
-	if cmd.WaitDelay == 0 {
-		cmd.WaitDelay = fatalTimeout
-	}
-
-	start := time.Now()
-	err = cmd.Start()
-	if err != nil {
-		return "", err
-	}
-
-	done := make(chan error)
-	go func() { done <- cmd.Wait() }()
 
 	var timoutCh <-chan time.Time
 	if timeout != 0 {
@@ -144,7 +128,12 @@ func RunCommandExt(ctx context.Context, cmd *exec.Cmd, opts executil.CmdOpts) (s
 			case <-fatalTimeoutCh:
 				// upgrades to SIGKILL if cmd does not respect SIGTERM
 				_ = cmd.Process.Signal(fatalTimeoutBehaviour)
-				// now original cmd should exit immediately after SIGKILL
+				// A child such as git-remote-https can outlive git and keep the
+				// output pipes open. cmd.Wait returns only after every pipe
+				// holder exits, so kill the whole process group as well.
+				// Without this, the caller keeps the repository write-back
+				// lock until that child exits.
+				killProcessGroup(cmd)
 				<-done
 				// return error with a marker indicating that cmd exited only after fatal SIGKILL
 				output := stdout.String()

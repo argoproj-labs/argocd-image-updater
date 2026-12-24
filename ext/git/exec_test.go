@@ -193,10 +193,10 @@ func TestRunCommandExt_FatalTimeout(t *testing.T) {
 	assert.Contains(t, err.Error(), "fatal timeout after 300ms")
 }
 
-// TestRunCommandExt_TimeoutWithLingeringChild tests that a timed-out command
-// returns while a child process still holds its output pipes. git leaves such
-// a child, git-remote-https, when it stalls on the network.
-func TestRunCommandExt_TimeoutWithLingeringChild(t *testing.T) {
+// TestRunCommandExt_FatalTimeoutWithLingeringChild tests that the fatal
+// timeout ends the call while a child process still holds the output pipes.
+// git leaves such a child, git-remote-https, when it stalls on the network.
+func TestRunCommandExt_FatalTimeoutWithLingeringChild(t *testing.T) {
 	ctx, _ := newTestContext(t)
 	cmd := exec.CommandContext(ctx, "sh", "-c", "sleep 30 & wait")
 	setSysProcAttr(cmd)
@@ -211,30 +211,9 @@ func TestRunCommandExt_TimeoutWithLingeringChild(t *testing.T) {
 			ShouldWait: true,
 		},
 	})
-	// The pipes close near the fatal timeout, so either timeout branch can
-	// report the error.
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "timeout after")
+	assert.Contains(t, err.Error(), "fatal timeout after 300ms")
 	assert.Less(t, time.Since(start), 10*time.Second, "cmd.Wait must not wait for the lingering child")
-}
-
-// TestRunCommandExt_SuccessWithLingeringChild tests the documented trade-off:
-// a command that exits with status 0 while a child holds its output pipes is
-// reported as failed once the wait delay expires.
-func TestRunCommandExt_SuccessWithLingeringChild(t *testing.T) {
-	ctx, _ := newTestContext(t)
-	cmd := exec.CommandContext(ctx, "sh", "-c", "sleep 30 &")
-	setSysProcAttr(cmd)
-	t.Cleanup(func() { killProcessGroup(cmd) })
-
-	start := time.Now()
-	_, err := RunCommandExt(ctx, cmd, executil.CmdOpts{
-		Timeout:      5 * time.Second,
-		FatalTimeout: 100 * time.Millisecond,
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), exec.ErrWaitDelay.Error())
-	assert.Less(t, time.Since(start), 5*time.Second, "the wait delay must end the call before the timeout")
 }
 
 // --- RunWithExecRunOpts tests --------------------------------------------
