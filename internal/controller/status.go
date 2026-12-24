@@ -37,12 +37,23 @@ const (
 	ConditionTypeError       = "Error"
 )
 
-// setReconcilingStatus sets the Reconciling condition to True at the start of a reconcile loop.
+// setReconcilingStatus sets the Reconciling condition to True at the start of a reconcile loop
+// for a CR that has not yet been reconciled at its current generation.
 func (r *ImageUpdaterReconciler) setReconcilingStatus(ctx context.Context, imageUpdater *api.ImageUpdater) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		// Re-fetch the latest version to avoid conflicts
 		if err := r.Get(ctx, client.ObjectKeyFromObject(imageUpdater), imageUpdater); err != nil {
 			return err
+		}
+
+		// Skip the Reconciling=True write on periodic requeues of an unchanged
+		// spec. The end-of-cycle status update overwrites it moments later, so
+		// on periodic requeues it only doubles the number of status writes.
+		// It is still written on the first reconcile and after a spec change,
+		// when status.observedGeneration differs from metadata.generation.
+		if imageUpdater.Status.ObservedGeneration == imageUpdater.Generation &&
+			apimeta.FindStatusCondition(imageUpdater.Status.Conditions, ConditionTypeReconciling) != nil {
+			return nil
 		}
 
 		apimeta.SetStatusCondition(&imageUpdater.Status.Conditions, metav1.Condition{
