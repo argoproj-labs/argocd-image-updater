@@ -146,7 +146,7 @@ func TestSetCompletionConditions(t *testing.T) {
 			NumErrors:           0,
 		}
 
-		setCompletionConditions(iu, result, nil)
+		setCompletionConditions(iu, iu.Generation, result, nil)
 
 		assert.Len(t, iu.Status.Conditions, 3)
 
@@ -177,7 +177,7 @@ func TestSetCompletionConditions(t *testing.T) {
 			NumErrors:           2,
 		}
 
-		setCompletionConditions(iu, result, nil)
+		setCompletionConditions(iu, iu.Generation, result, nil)
 
 		readyCond := findCondition(iu.Status.Conditions, ConditionTypeReady)
 		assert.NotNil(t, readyCond)
@@ -198,7 +198,7 @@ func TestSetCompletionConditions(t *testing.T) {
 		result := argocd.ImageUpdaterResult{}
 		reconcileErr := fmt.Errorf("connection refused")
 
-		setCompletionConditions(iu, result, reconcileErr)
+		setCompletionConditions(iu, iu.Generation, result, reconcileErr)
 
 		readyCond := findCondition(iu.Status.Conditions, ConditionTypeReady)
 		assert.NotNil(t, readyCond)
