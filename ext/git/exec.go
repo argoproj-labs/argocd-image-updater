@@ -52,10 +52,18 @@ func RunWithExecRunOpts(ctx context.Context, cmd *exec.Cmd, opts executil.ExecRu
 }
 
 // RunCommandExt is a context-aware replacement for executil.RunCommandExt
-// (vendor/github.com/argoproj/argo-cd/v3/util/exec/exec.go). The only
-// difference from the original is that it accepts ctx and derives the logger
-// from it via log.LoggerFromContext, so every command log line inherits the
-// reconcile fields (application, controller, namespace, etc.) from the caller.
+// (vendor/github.com/argoproj/argo-cd/v3/util/exec/exec.go). It differs from
+// the original in two ways.
+//
+// It accepts ctx and derives the logger from it via log.LoggerFromContext, so
+// every command log line inherits the reconcile fields (application,
+// controller, namespace, etc.) from the caller.
+//
+// It also bounds the wait for the output pipes. If cmd.WaitDelay is zero, it
+// is set to the fatal timeout. When a descendant keeps a pipe open past that
+// delay, RunCommandExt returns an error with the exec.ErrWaitDelay message.
+// It does so even when the command exited with status 0, and the output can
+// be incomplete. A bounded wait matters more than a correct status here.
 func RunCommandExt(ctx context.Context, cmd *exec.Cmd, opts executil.CmdOpts) (string, error) {
 	baseLogger := log.LoggerFromContext(ctx)
 

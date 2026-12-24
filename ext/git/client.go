@@ -936,6 +936,9 @@ func (m *nativeGitClient) runCmdOutput(ctx context.Context, cmd *exec.Cmd, ropts
 		SkipErrorLogging: ropts.SkipErrorLogging,
 		CaptureStderr:    ropts.CaptureStderr,
 	}
+	// A child that keeps the output pipes open past the fatal timeout makes
+	// this call fail, even when git exited with status 0. A failed write-back
+	// runs again in the next update cycle.
 	output, err := RunWithExecRunOpts(ctx, cmd, opts)
 
 	// After the git command finishes (normally or via timeout/context cancellation),

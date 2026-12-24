@@ -218,6 +218,25 @@ func TestRunCommandExt_TimeoutWithLingeringChild(t *testing.T) {
 	assert.Less(t, time.Since(start), 10*time.Second, "cmd.Wait must not wait for the lingering child")
 }
 
+// TestRunCommandExt_SuccessWithLingeringChild tests the documented trade-off:
+// a command that exits with status 0 while a child holds its output pipes is
+// reported as failed once the wait delay expires.
+func TestRunCommandExt_SuccessWithLingeringChild(t *testing.T) {
+	ctx, _ := newTestContext(t)
+	cmd := exec.CommandContext(ctx, "sh", "-c", "sleep 30 &")
+	setSysProcAttr(cmd)
+	t.Cleanup(func() { killProcessGroup(cmd) })
+
+	start := time.Now()
+	_, err := RunCommandExt(ctx, cmd, executil.CmdOpts{
+		Timeout:      5 * time.Second,
+		FatalTimeout: 100 * time.Millisecond,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), exec.ErrWaitDelay.Error())
+	assert.Less(t, time.Since(start), 5*time.Second, "the wait delay must end the call before the timeout")
+}
+
 // --- RunWithExecRunOpts tests --------------------------------------------
 
 func TestRunWithExecRunOpts_Success(t *testing.T) {
