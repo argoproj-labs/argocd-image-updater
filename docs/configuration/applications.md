@@ -573,7 +573,7 @@ The controller maintains three condition types following standard
 | Condition | Meaning when `True` | Meaning when `False` |
 |-----------|-------------------|---------------------|
 | `Ready` | Last reconciliation completed successfully. | Last reconciliation failed entirely. |
-| `Reconciling` | An image update check is currently in progress. | Controller is idle, awaiting the next cycle. |
+| `Reconciling` | The first image update check for the current `metadata.generation` is in progress. | A check has completed for the current `metadata.generation`. Later periodic checks of an unchanged spec keep it `False` while they run. |
 | `Error` | Errors occurred during the last reconciliation. | No errors during the last reconciliation. |
 
 !!!note "Ready with partial errors"
