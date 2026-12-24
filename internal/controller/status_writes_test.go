@@ -17,6 +17,7 @@ import (
 	argocdapi "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 
 	api "github.com/argoproj-labs/argocd-image-updater/api/v1alpha1"
+	"github.com/argoproj-labs/argocd-image-updater/pkg/argocd"
 )
 
 // countingStatusClient counts status subresource updates.
@@ -114,4 +115,38 @@ func TestReconcile_SpecChangeWritesReconcilingStatus(t *testing.T) {
 	_, err = r.Reconcile(ctx, req)
 	require.NoError(t, err)
 	assert.Equal(t, before+2, cc.count(), "reconcile after a spec change")
+}
+
+func TestUpdateStatusAfterReconcile_SpecChangedDuringCheck(t *testing.T) {
+	iu := &api.ImageUpdater{
+		ObjectMeta: metav1.ObjectMeta{Name: "iu", Namespace: "default", Generation: 1, Finalizers: []string{ResourcesFinalizerName}},
+	}
+	r, cc := newStatusWriteTestReconciler(t, iu)
+	key := client.ObjectKey{Name: "iu", Namespace: "default"}
+	ctx := context.Background()
+
+	var processed api.ImageUpdater
+	require.NoError(t, r.Get(ctx, key, &processed))
+
+	// The spec changes while the check of generation 1 is running.
+	var cur api.ImageUpdater
+	require.NoError(t, r.Get(ctx, key, &cur))
+	cur.Generation = 2
+	require.NoError(t, r.Update(ctx, &cur))
+
+	require.NoError(t, r.updateStatusAfterReconcile(ctx, &processed, argocd.ImageUpdaterResult{}, nil))
+
+	var got api.ImageUpdater
+	require.NoError(t, r.Get(ctx, key, &got))
+	assert.Equal(t, int64(2), got.Generation)
+	assert.Equal(t, int64(1), got.Status.ObservedGeneration)
+	cond := findCondition(got.Status.Conditions, ConditionTypeReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, int64(1), cond.ObservedGeneration)
+
+	// The next check is the first one for generation 2, so it reports Reconciling=True.
+	before := cc.count()
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+	assert.Equal(t, before+2, cc.count(), "first reconcile of the changed spec")
 }

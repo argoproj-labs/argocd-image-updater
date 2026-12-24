@@ -69,12 +69,17 @@ func (r *ImageUpdaterReconciler) setReconcilingStatus(ctx context.Context, image
 }
 
 // updateStatusAfterReconcile updates the status subresource with all results from a reconciliation cycle.
+// The results are recorded for the generation of the given imageUpdater, which is the one the cycle processed.
 func (r *ImageUpdaterReconciler) updateStatusAfterReconcile(
 	ctx context.Context,
 	imageUpdater *api.ImageUpdater,
 	result argocd.ImageUpdaterResult,
 	reconcileErr error,
 ) error {
+	// The spec can change during the cycle, and the re-fetch below would then
+	// return a newer generation that has not been processed yet.
+	generation := imageUpdater.Generation
+
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		// Re-fetch the latest version to avoid conflicts
 		if err := r.Get(ctx, client.ObjectKeyFromObject(imageUpdater), imageUpdater); err != nil {
@@ -83,7 +88,7 @@ func (r *ImageUpdaterReconciler) updateStatusAfterReconcile(
 
 		now := metav1.NewTime(time.Now())
 
-		imageUpdater.Status.ObservedGeneration = imageUpdater.Generation
+		imageUpdater.Status.ObservedGeneration = generation
 		imageUpdater.Status.LastCheckedAt = &now
 		imageUpdater.Status.ApplicationsMatched = int32(result.ApplicationsMatched)
 		imageUpdater.Status.ImagesManaged = int32(result.NumImagesConsidered)
@@ -93,7 +98,7 @@ func (r *ImageUpdaterReconciler) updateStatusAfterReconcile(
 			imageUpdater.Status.RecentUpdates = buildRecentUpdates(result.Changes, now)
 		}
 
-		setCompletionConditions(imageUpdater, result, reconcileErr)
+		setCompletionConditions(imageUpdater, generation, result, reconcileErr)
 
 		return r.Status().Update(ctx, imageUpdater)
 	})
@@ -148,14 +153,13 @@ func buildRecentUpdates(changes []argocd.ChangeEntry, now metav1.Time) []api.Rec
 }
 
 // setCompletionConditions sets Ready, Reconciling, and Error conditions
-// based on reconciliation results.
+// based on the results of reconciling the given generation.
 func setCompletionConditions(
 	imageUpdater *api.ImageUpdater,
+	gen int64,
 	result argocd.ImageUpdaterResult,
 	reconcileErr error,
 ) {
-	gen := imageUpdater.Generation
-
 	// Reconciling -> False (done)
 	apimeta.SetStatusCondition(&imageUpdater.Status.Conditions, metav1.Condition{
 		Type:               ConditionTypeReconciling,
