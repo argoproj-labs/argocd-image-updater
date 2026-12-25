@@ -139,9 +139,26 @@ func TestGetAskPassSocketPath(t *testing.T) {
 	})
 }
 
+// newShortTempSocketPath creates a short temporary directory so Unix domain
+// socket paths stay within macOS's 103-byte pathname limit (t.TempDir() can
+// exceed it when TMPDIR is under /var/folders/... and subtest names are long).
+func newShortTempSocketPath(t *testing.T, name string) string {
+	t.Helper()
+	baseDir := "/tmp"
+	if _, err := os.Stat(baseDir); err != nil {
+		baseDir = ""
+	}
+	dir, err := os.MkdirTemp(baseDir, "ap-")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = os.RemoveAll(dir)
+	})
+	return filepath.Join(dir, name)
+}
+
 func TestAskPassHealthzCheck(t *testing.T) {
 	t.Run("healthy when socket accepts connections", func(t *testing.T) {
-		sockPath := filepath.Join(t.TempDir(), "askpass.sock")
+		sockPath := newShortTempSocketPath(t, "askpass.sock")
 		listener, err := net.Listen("unix", sockPath)
 		require.NoError(t, err)
 		defer listener.Close()
@@ -161,7 +178,7 @@ func TestAskPassHealthzCheck(t *testing.T) {
 	})
 
 	t.Run("unhealthy when socket listener is closed", func(t *testing.T) {
-		sockPath := filepath.Join(t.TempDir(), "closed-askpass.sock")
+		sockPath := newShortTempSocketPath(t, "closed.sock")
 		listener, err := net.Listen("unix", sockPath)
 		require.NoError(t, err)
 		// Keep the socket file on disk after closing to simulate a dead askpass server
@@ -178,7 +195,7 @@ func TestAskPassHealthzCheck(t *testing.T) {
 	})
 
 	t.Run("unhealthy when socket does not exist", func(t *testing.T) {
-		sockPath := filepath.Join(t.TempDir(), "missing-askpass.sock")
+		sockPath := newShortTempSocketPath(t, "missing.sock")
 		checker := askPassHealthzCheck(sockPath)
 		err := checker(&http.Request{})
 		require.Error(t, err)
