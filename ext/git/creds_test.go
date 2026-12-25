@@ -802,3 +802,19 @@ func TestGitHubAppCreds_Environ_invalidPrivateKey(t *testing.T) {
 	_, _, err := creds.Environ(ctx)
 	assert.Error(t, err, "invalid private key must produce an error")
 }
+
+func TestGetGitAskPassEnv_SocketPath(t *testing.T) {
+	t.Run("omits socket path when env unset", func(t *testing.T) {
+		t.Setenv("ARGOCD_ASK_PASS_SOCK", "")
+		env := getGitAskPassEnv("nonce-1")
+		for _, kv := range env {
+			assert.False(t, strings.HasPrefix(kv, "ARGOCD_ASK_PASS_SOCK="))
+		}
+	})
+
+	t.Run("forwards socket path when env set", func(t *testing.T) {
+		t.Setenv("ARGOCD_ASK_PASS_SOCK", "/tmp/custom-ask-pass.sock")
+		env := getGitAskPassEnv("nonce-2")
+		assert.Contains(t, env, "ARGOCD_ASK_PASS_SOCK=/tmp/custom-ask-pass.sock")
+	})
+}

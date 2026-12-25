@@ -138,7 +138,7 @@ func SetupCommon(ctx context.Context, cfg *controller.ImageUpdaterConfig, setupL
 		cfg.KubeClient.KubeClient.Clientset)
 
 	// Start up the credentials store server
-	cs := askpass.NewServer(askpass.SocketPath)
+	cs := askpass.NewServer(getAskPassSocketPath())
 	csErrCh := make(chan error)
 	go func() {
 		setupLogger.V(1).Info("Starting askpass server")

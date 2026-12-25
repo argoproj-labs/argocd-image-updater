@@ -261,6 +261,11 @@ This enables a CRD-driven approach to automated image updates with Argo CD.
 				return err
 			}
 
+			if err := mgr.AddHealthzCheck("askpass", askPassHealthzCheck(getAskPassSocketPath())); err != nil {
+				setupLogger.Error(err, "unable to set up askpass health check")
+				return err
+			}
+
 			if err := mgr.AddReadyzCheck("warmup-check", func(req *http.Request) error {
 				// If we are the leader, we are ready only if the cache is warmed.
 				if isLeader.Load() && !warmupState.isCacheWarmed.Load() {
