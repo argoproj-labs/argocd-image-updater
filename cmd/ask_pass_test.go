@@ -5,13 +5,16 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/argoproj/argo-cd/v3/util/askpass"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
@@ -121,4 +124,81 @@ func TestNewAskPassCommand(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetAskPassSocketPath(t *testing.T) {
+	t.Run("default path when env unset", func(t *testing.T) {
+		t.Setenv(askpass.AKSPASS_SOCKET_PATH_ENV, "")
+		assert.Equal(t, askpass.SocketPath, getAskPassSocketPath())
+	})
+
+	t.Run("custom path from env", func(t *testing.T) {
+		customPath := "/tmp/custom-ask-pass.sock"
+		t.Setenv(askpass.AKSPASS_SOCKET_PATH_ENV, customPath)
+		assert.Equal(t, customPath, getAskPassSocketPath())
+	})
+}
+
+// newShortTempSocketPath creates a short temporary directory so Unix domain
+// socket paths stay within macOS's 103-byte pathname limit (t.TempDir() can
+// exceed it when TMPDIR is under /var/folders/... and subtest names are long).
+func newShortTempSocketPath(t *testing.T, name string) string {
+	t.Helper()
+	baseDir := "/tmp"
+	if _, err := os.Stat(baseDir); err != nil {
+		baseDir = ""
+	}
+	dir, err := os.MkdirTemp(baseDir, "ap-")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = os.RemoveAll(dir)
+	})
+	return filepath.Join(dir, name)
+}
+
+func TestAskPassHealthzCheck(t *testing.T) {
+	t.Run("healthy when socket accepts connections", func(t *testing.T) {
+		sockPath := newShortTempSocketPath(t, "askpass.sock")
+		listener, err := net.Listen("unix", sockPath)
+		require.NoError(t, err)
+		defer listener.Close()
+
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				_ = conn.Close()
+			}
+		}()
+
+		checker := askPassHealthzCheck(sockPath)
+		assert.NoError(t, checker(&http.Request{}))
+	})
+
+	t.Run("unhealthy when socket listener is closed", func(t *testing.T) {
+		sockPath := newShortTempSocketPath(t, "closed.sock")
+		listener, err := net.Listen("unix", sockPath)
+		require.NoError(t, err)
+		// Keep the socket file on disk after closing to simulate a dead askpass server
+		// returning ECONNREFUSED on dial.
+		if ul, ok := listener.(*net.UnixListener); ok {
+			ul.SetUnlinkOnClose(false)
+		}
+		require.NoError(t, listener.Close())
+
+		checker := askPassHealthzCheck(sockPath)
+		err = checker(&http.Request{})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unreachable")
+	})
+
+	t.Run("unhealthy when socket does not exist", func(t *testing.T) {
+		sockPath := newShortTempSocketPath(t, "missing.sock")
+		checker := askPassHealthzCheck(sockPath)
+		err := checker(&http.Request{})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unreachable")
+	})
 }

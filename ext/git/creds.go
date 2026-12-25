@@ -174,12 +174,16 @@ func getGitAskPassEnv(id string) []string {
 	if err != nil {
 		return []string{}
 	}
-	return []string{
+	env := []string{
 		fmt.Sprintf("GIT_ASKPASS=%s", cmd),
 		fmt.Sprintf("%s=%s", ASKPASS_NONCE_ENV, id),
 		"GIT_TERMINAL_PROMPT=0",
 		"ARGOCD_BINARY_NAME=argocd-git-ask-pass",
 	}
+	if sock := os.Getenv("ARGOCD_ASK_PASS_SOCK"); sock != "" {
+		env = append(env, fmt.Sprintf("ARGOCD_ASK_PASS_SOCK=%s", sock))
+	}
+	return env
 }
 
 // nop implementation
