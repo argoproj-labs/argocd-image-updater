@@ -116,7 +116,6 @@ func buildPullRequest(ctx context.Context, wbc *WriteBackConfig, appNamespace, a
 // If the target branch already contains the desired update, no commit is pushed
 // and no PR/MR is opened, even when an old proposal branch still exists.
 func commitChangesPR(ctx context.Context, applicationImages *ApplicationImages, changeList []ChangeEntry, write changeWriter) (bool, error) {
-	logCtx := log.LoggerFromContext(ctx)
 	app := applicationImages.Application
 	wbc := applicationImages.WriteBackConfig
 
@@ -142,7 +141,9 @@ func commitChangesPR(ctx context.Context, applicationImages *ApplicationImages, 
 	}
 	if checkOutBranch != "" && checkOutBranch != "HEAD" {
 		if skipped, skipErr := skipIfPRExists(ctx, wbc, tokenProvider, checkOutBranch, app.Namespace, app.Name, changeList); skipErr != nil {
-			logCtx.Warnf("could not check for existing PR, proceeding with update: %v", skipErr)
+			// The proposal branch is rebuilt from the target and force-pushed, so going on
+			// without this check could drop commits added to a PR that is still open.
+			return false, fmt.Errorf("could not check for an existing PR: %w", skipErr)
 		} else if skipped {
 			return false, nil
 		}
@@ -226,8 +227,7 @@ func commitChangesPR(ctx context.Context, applicationImages *ApplicationImages, 
 // skipIfPRExists resolves the push branch name from the template and queries
 // the SCM provider for an open PR from pushBranch → checkOutBranch. It returns
 // (true, nil) when an open PR is found and the caller should skip the update.
-// On any error it returns (false, err) so the caller can log a warning and
-// fall through to the normal code path.
+// On any error it returns (false, err) and the caller stops the update.
 func skipIfPRExists(ctx context.Context, wbc *WriteBackConfig, tokenProvider git.SCMTokenProvider, checkOutBranch, appNamespace, appName string, changeList []ChangeEntry) (bool, error) {
 	logCtx := log.LoggerFromContext(ctx)
 

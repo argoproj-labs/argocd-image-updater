@@ -383,8 +383,14 @@ func Test_commitChangesPR(t *testing.T) {
 	// --- git push phase ---
 
 	t.Run("commitChangesGit fails: git init error", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			// exists: no existing PRs, so commitChangesPR proceeds to commitChangesGit.
+			_ = json.NewEncoder(w).Encode([]*gogithub.PullRequest{})
+		}))
+		defer server.Close()
+
 		wbc := &WriteBackConfig{
-			GitRepo:    "https://github.com/org/repo.git",
+			GitRepo:    server.URL + "/org/repo.git",
 			GitBranch:  "main",
 			PRProvider: PRProviderGitHub,
 			GitClient:  &mockGitClient{initErr: fmt.Errorf("init failed")},
@@ -494,6 +500,27 @@ func Test_commitChangesPR(t *testing.T) {
 		}
 		_, err := commitChangesPR(ctx, makeTestAppImages(wbc), nil, noopWriter)
 		require.NoError(t, err)
+	})
+
+	t.Run("GitHub: existing PR check fails — update stops before git push", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer server.Close()
+
+		wbc := &WriteBackConfig{
+			GitRepo:    server.URL + "/org/repo.git",
+			GitBranch:  "main",
+			PRProvider: PRProviderGitHub,
+			// An init error here would mean the branch was about to be rebuilt and force-pushed.
+			GitClient: &mockGitClient{initErr: fmt.Errorf("git must not be touched")},
+			GetCreds: func(_ *argocdapi.Application) (git.Creds, error) {
+				return &mockGitAndSCMCreds{token: "github-token"}, nil
+			},
+		}
+		_, err := commitChangesPR(ctx, makeTestAppImages(wbc), nil, noopWriter)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "could not check for an existing PR")
 	})
 
 	t.Run("GitHub: PR already exists — treated as no-op, no error", func(t *testing.T) {

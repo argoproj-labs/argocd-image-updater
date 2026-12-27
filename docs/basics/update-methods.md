@@ -531,7 +531,13 @@ treats the situation as a successful no-op and does not open a duplicate.
 When reconciling, the controller first queries the SCM provider for an existing
 open PR/MR before cloning the repository. If one is found, the entire git clone,
 commit, push, and PR/MR creation cycle is skipped, reducing unnecessary work
-while an open PR/MR already exists.
+while an open PR/MR already exists. If that check fails, the update stops with
+an error and is retried on the next reconciliation.
+
+When no open PR/MR exists, the head branch is rebuilt from the base branch and
+force-pushed, replacing any branch left over from a merged or closed PR/MR. If
+your repository protects `image-updater-*` branches against force pushes, allow
+them for the controller's credentials.
 
 #### When to use Pull Request mode
 
