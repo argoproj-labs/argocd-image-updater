@@ -113,13 +113,9 @@ func buildPullRequest(ctx context.Context, wbc *WriteBackConfig, appNamespace, a
 // is skipped, avoiding unnecessary work on every reconciliation while a PR is
 // pending review.
 //
-// If commitChangesGit reports that nothing was pushed — the write-back produced
-// no changes (e.g. forceUpdate re-evaluated an image that already matches the
-// target) and the head branch was created locally in this call — no PR/MR is
-// opened, because the branch does not exist on the remote, and true is
-// returned so the caller can tell that nothing exists remotely for the target.
+// If the target branch already contains the desired update, no commit is pushed
+// and no PR/MR is opened, even when an old proposal branch still exists.
 func commitChangesPR(ctx context.Context, applicationImages *ApplicationImages, changeList []ChangeEntry, write changeWriter) (bool, error) {
-	logCtx := log.LoggerFromContext(ctx)
 	app := applicationImages.Application
 	wbc := applicationImages.WriteBackConfig
 
@@ -145,7 +141,9 @@ func commitChangesPR(ctx context.Context, applicationImages *ApplicationImages, 
 	}
 	if checkOutBranch != "" && checkOutBranch != "HEAD" {
 		if skipped, skipErr := skipIfPRExists(ctx, wbc, tokenProvider, checkOutBranch, app.Namespace, app.Name, changeList); skipErr != nil {
-			logCtx.Warnf("could not check for existing PR, proceeding with update: %v", skipErr)
+			// The proposal branch is rebuilt from the target and force-pushed, so going on
+			// without this check could drop commits added to a PR that is still open.
+			return false, fmt.Errorf("could not check for an existing PR: %w", skipErr)
 		} else if skipped {
 			return false, nil
 		}
@@ -157,12 +155,6 @@ func commitChangesPR(ctx context.Context, applicationImages *ApplicationImages, 
 		return false, err
 	}
 	if nothingPushed {
-		// The head branch exists only in the local clone, so there is nothing
-		// for a PR/MR to point at. A head branch that is already on the remote
-		// carries the desired change even when this cycle wrote no diff, so
-		// commitChangesGit reports false for it and the PR/MR below is still
-		// opened — which is what recreates a PR after an earlier create() call
-		// failed with the branch already pushed.
 		return true, nil
 	}
 
@@ -235,8 +227,7 @@ func commitChangesPR(ctx context.Context, applicationImages *ApplicationImages, 
 // skipIfPRExists resolves the push branch name from the template and queries
 // the SCM provider for an open PR from pushBranch → checkOutBranch. It returns
 // (true, nil) when an open PR is found and the caller should skip the update.
-// On any error it returns (false, err) so the caller can log a warning and
-// fall through to the normal code path.
+// On any error it returns (false, err) and the caller stops the update.
 func skipIfPRExists(ctx context.Context, wbc *WriteBackConfig, tokenProvider git.SCMTokenProvider, checkOutBranch, appNamespace, appName string, changeList []ChangeEntry) (bool, error) {
 	logCtx := log.LoggerFromContext(ctx)
 
