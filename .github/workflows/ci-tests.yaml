@@ -84,12 +84,12 @@ jobs:
         env:
           GO111MODULE: off
       - name: Run golangci-lint on main module
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: v2.14.0
           args: --timeout 5m
       - name: Run golangci-lint on registry-scanner
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: v2.14.0
           args: --timeout 5m
